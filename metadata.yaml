@@ -1,0 +1,12 @@
+name: astrbot_plugin_music
+display_name: Astrbot Plugin Music Assistant
+desc: Astrbot Plugin Music Assistant —— 内置音源 + 官方账号登录的点歌助手，支持 AI 点歌、无损音质、每日推荐、个人歌单、自动适配的完整语音条与歌词热评
+help: 略
+version: v0.1.0
+astrbot_version: ">=4.29.4"
+author: DustyNora
+repo: https://github.com/DustyNora/Astrbot-Plugin-Music-Assistant
+views:
+  - name: music
+    target: plugin_page
+    title: Astrbot Plugin Music Assistant

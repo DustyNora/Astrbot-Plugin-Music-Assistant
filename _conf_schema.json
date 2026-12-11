@@ -1,0 +1,551 @@
+{
+  "lx_settings": {
+    "description": "音源",
+    "hint": "默认用内置音源就能点歌，服务地址自动匹配；订阅与本地导入的音源在 WebUI 音源页管理。",
+    "type": "object",
+    "items": {
+      "builtin_source": {
+        "description": "内置音源",
+        "hint": "随插件附带的脚本，选一个即可用；填了订阅链接或导入了本地音源时优先用它们。",
+        "type": "string",
+        "options": [
+          "hyw_1_3_1",
+          "helloworld_260925",
+          "qdy",
+          "xinghai",
+          "feichangdao",
+          "changqing",
+          "xinglan",
+          "jiexiang",
+          "qingliang",
+          "huanyin",
+          "huibq",
+          "huibi",
+          "molan",
+          "none"
+        ],
+        "labels": [
+          "HYWmusic 公益版 v1.3.1",
+          "HelloWorld 音源 260925",
+          "全豆要聚合音源 v9.3（默认）",
+          "星海音乐源 v3.2.22",
+          "非常刀聚合音源 v5",
+          "长青SVIP 音源 v1.3.0",
+          "星澜聚合音源 v4.0.2",
+          "杰翔聚合音源 v2.3.0",
+          "轻量音源 v2.1.0",
+          "幻音音源 v3",
+          "Huibq 音源 v1.2.0",
+          "回避聚合 V0.0.1",
+          "墨澜音乐源 v2.3.5",
+          "不使用内置音源"
+        ],
+        "default": "qdy"
+      },
+      "subscription_url": {
+        "description": "订阅链接",
+        "hint": "形如 https://source.example.com/api/script/lx?key=卡密，留空则用内置音源。",
+        "type": "string",
+        "default": ""
+      },
+      "quality": {
+        "description": "解析音质",
+        "hint": "拿不到时自动往下降；24bit 需要音源服务支持。",
+        "type": "string",
+        "options": [
+          "flac24bit",
+          "flac",
+          "320k",
+          "128k"
+        ],
+        "labels": [
+          "24bit 无损（Hi-Res）",
+          "无损（FLAC）",
+          "高音质（320kbps）",
+          "标准（128kbps）"
+        ],
+        "default": "flac"
+      },
+      "base_url": {
+        "description": "服务地址",
+        "hint": "留空即自动匹配：插件启动后会把实际生效的服务地址回填到这里；手动填写则优先于自动匹配。",
+        "type": "string",
+        "default": ""
+      },
+      "proxy": {
+        "description": "代理地址",
+        "hint": "只作用于音源请求，留空为直连。",
+        "type": "string",
+        "default": ""
+      },
+      "api_token": {
+        "description": "卡密",
+        "type": "text",
+        "invisible": true,
+        "default": ""
+      }
+    }
+  },
+  "search_config": {
+    "description": "点歌",
+    "hint": "点歌关键词、候选数量与选歌方式。",
+    "type": "object",
+    "items": {
+      "song_prefixes": {
+        "description": "点歌关键词",
+        "hint": "每行一个，写成「关键词=平台」。平台留空表示全平台，删掉一行即不启用该命令。",
+        "type": "text",
+        "default": "点歌=\n网易点歌=wy\nQQ点歌=tx\n酷狗点歌=kg\n酷我点歌=kw\n汽水点歌=qs\n咪咕点歌=mg"
+      },
+      "song_limit": {
+        "description": "候选数量",
+        "hint": "单曲模式下固定为 1 首。",
+        "type": "int",
+        "slider": {
+          "min": 1,
+          "max": 20,
+          "step": 1
+        },
+        "default": 5
+      },
+      "select_modes": {
+        "description": "选歌方式",
+        "hint": "按勾选顺序尝试，前一种发不出去才换下一种。",
+        "type": "list",
+        "render_type": "checkbox",
+        "options": [
+          "button",
+          "text",
+          "image",
+          "single"
+        ],
+        "labels": [
+          "按钮",
+          "文本",
+          "图片",
+          "单曲直发"
+        ],
+        "default": [
+          "button",
+          "text"
+        ]
+      },
+      "cards_per_row": {
+        "description": "候选图每行列数",
+        "hint": "只在图片模式下生效。",
+        "type": "int",
+        "slider": {
+          "min": 1,
+          "max": 5,
+          "step": 1
+        },
+        "default": 3
+      },
+      "timeout": {
+        "description": "选歌等待（秒）",
+        "hint": "发完候选后等多久，超时就得重新点。",
+        "type": "int",
+        "slider": {
+          "min": 30,
+          "max": 300,
+          "step": 10
+        },
+        "default": 30
+      },
+      "recall_select": {
+        "description": "成功后撤回候选",
+        "hint": "部分平台不支持撤回，失败会静默忽略。",
+        "type": "bool",
+        "default": true
+      }
+    }
+  },
+  "send_config": {
+    "description": "发送",
+    "hint": "歌曲以什么形式发出去，以及语音条怎么处理。",
+    "type": "object",
+    "items": {
+      "send_modes": {
+        "description": "发送方式",
+        "hint": "按列表顺序尝试，失败自动换下一个。",
+        "type": "list",
+        "options": [
+          "ark_card",
+          "record_local",
+          "record_link",
+          "file_local",
+          "file_link",
+          "native_card",
+          "text"
+        ],
+        "labels": [
+          "签名卡片",
+          "语音条（本地）",
+          "语音条（链接）",
+          "文件（本地）",
+          "文件（链接）",
+          "原生卡片",
+          "文本链接"
+        ],
+        "default": [
+          "ark_card",
+          "record_local",
+          "record_link",
+          "file_local",
+          "file_link",
+          "text"
+        ]
+      },
+      "enable_comments": {
+        "description": "附带热评",
+        "hint": "发歌成功后随机发一条热门评论，音源不支持则跳过。",
+        "type": "bool",
+        "default": true
+      },
+      "enable_lyrics": {
+        "description": "附带歌词图",
+        "hint": "发歌成功后补一张歌词卡片，音源没有歌词则跳过。",
+        "type": "bool",
+        "default": false
+      },
+      "ark_key": {
+        "description": "签名卡片 API key",
+        "hint": "签名卡片由第三方服务生成，默认对接 https://apii.xianyuw.cn，注册后取 key 填入；不用签名卡片可留空。",
+        "type": "string",
+        "secret": true,
+        "default": ""
+      },
+      "voice_format": {
+        "description": "语音条格式",
+        "hint": "自动模式会在 MP3 / AMR 间切换并记住可用的那个。",
+        "type": "string",
+        "options": [
+          "auto",
+          "mp3",
+          "amr",
+          "off"
+        ],
+        "labels": [
+          "自动（推荐）",
+          "MP3",
+          "AMR",
+          "不转码（直接发原文件）"
+        ],
+        "default": "auto"
+      },
+      "voice_max_seconds": {
+        "description": "语音条最长时长（秒）",
+        "hint": "0 表示按完整长度发送，一般不用改。",
+        "type": "int",
+        "slider": {
+          "min": 0,
+          "max": 600,
+          "step": 10
+        },
+        "default": 0
+      },
+      "voice_payload": {
+        "description": "语音条上传方式",
+        "hint": "auto 先试本地路径再退回 base64；OneBot 与 AstrBot 不同机时选 base64。",
+        "type": "string",
+        "options": [
+          "auto",
+          "file",
+          "base64"
+        ],
+        "labels": [
+          "自动（推荐）",
+          "本地路径",
+          "base64"
+        ],
+        "default": "auto"
+      },
+      "ffmpeg_path": {
+        "description": "ffmpeg 路径",
+        "hint": "留空自动查找；也可以在群里发「安装音频工具」让插件装一份。",
+        "type": "string",
+        "default": ""
+      },
+      "ffmpeg_auto_install": {
+        "description": "缺失时自动安装",
+        "hint": "启动时后台补装，不阻塞加载。",
+        "type": "bool",
+        "default": true
+      },
+      "voice_transcode": {
+        "description": "语音条转码",
+        "type": "bool",
+        "invisible": true,
+        "default": true
+      },
+      "onebot_direct_audio": {
+        "description": "OneBot 音频直发",
+        "type": "bool",
+        "invisible": true,
+        "default": true
+      },
+      "return_play_song_result": {
+        "description": "返回点歌结果给 LLM",
+        "type": "bool",
+        "invisible": true,
+        "default": true
+      },
+      "button_platforms": {
+        "description": "支持框架按钮的消息平台",
+        "type": "list",
+        "invisible": true,
+        "default": [
+          "telegram",
+          "discord",
+          "lark",
+          "kook",
+          "slack",
+          "line",
+          "dingtalk",
+          "mattermost",
+          "misskey",
+          "satori",
+          "webchat",
+          "wecom",
+          "wecom_ai_bot",
+          "qq_official",
+          "qq_official_webhook",
+          "qq_official_v2"
+        ]
+      },
+      "record_unsupported": {
+        "description": "不支持发语音的平台",
+        "type": "list",
+        "invisible": true,
+        "default": [
+          "misskey"
+        ]
+      },
+      "file_unsupported": {
+        "description": "不支持发文件的平台",
+        "type": "list",
+        "invisible": true,
+        "default": [
+          "weixin_official_account"
+        ]
+      }
+    }
+  },
+  "platforms": {
+    "description": "官方音源（可选）",
+    "hint": "填入官方账号 Cookie 即视为登录，可拿到会员音质、个人歌单与每日推荐；不填也能正常点歌。",
+    "type": "template_list",
+    "templates": {
+      "netease": {
+        "name": "网易云音乐",
+        "items": {
+          "enable": {
+            "description": "启用",
+            "hint": "启用后参与搜索与音质回退。",
+            "type": "bool",
+            "default": false
+          },
+          "cookies": {
+            "description": "Cookie",
+            "hint": "网页版登录后复制整段 Cookie，必须含 MUSIC_U。",
+            "type": "text",
+            "default": ""
+          },
+          "quality": {
+            "description": "音质",
+            "hint": "拿不到自动降级；母带与沉浸声需要账号与曲目同时支持。",
+            "type": "string",
+            "options": [
+              "master",
+              "surround",
+              "hires",
+              "lossless",
+              "exhigh",
+              "standard"
+            ],
+            "labels": [
+              "母带（Master）",
+              "沉浸声 / 全景声",
+              "Hi-Res（24bit 无损）",
+              "无损（FLAC）",
+              "高音质（320k）",
+              "标准（128k）"
+            ],
+            "default": "lossless"
+          },
+          "priority": {
+            "description": "优先级",
+            "type": "int",
+            "invisible": true,
+            "default": 2
+          },
+          "proxy": {
+            "description": "代理地址",
+            "type": "string",
+            "invisible": true,
+            "default": ""
+          }
+        }
+      },
+      "qqmusic": {
+        "name": "QQ 音乐",
+        "items": {
+          "enable": {
+            "description": "启用",
+            "hint": "启用后参与搜索与音质回退。",
+            "type": "bool",
+            "default": false
+          },
+          "cookies": {
+            "description": "Cookie",
+            "hint": "必须含 qm_keyst 或 qqmusic_key，可用扫码登录自动写入。",
+            "type": "text",
+            "default": ""
+          },
+          "uin": {
+            "description": "QQ 号",
+            "hint": "留空时自动从 Cookie 里解析。",
+            "type": "string",
+            "default": ""
+          },
+          "quality": {
+            "description": "音质",
+            "hint": "拿不到自动降级；母带与沉浸声需要账号与曲目同时支持。",
+            "type": "string",
+            "options": [
+              "master",
+              "surround",
+              "hires",
+              "lossless",
+              "exhigh",
+              "standard"
+            ],
+            "labels": [
+              "母带（Master）",
+              "沉浸声 / 全景声",
+              "Hi-Res（24bit 无损）",
+              "无损（FLAC）",
+              "高音质（320k）",
+              "标准（128k）"
+            ],
+            "default": "lossless"
+          },
+          "priority": {
+            "description": "优先级",
+            "type": "int",
+            "invisible": true,
+            "default": 3
+          },
+          "proxy": {
+            "description": "代理地址",
+            "type": "string",
+            "invisible": true,
+            "default": ""
+          }
+        }
+      },
+      "kugou": {
+        "name": "酷狗音乐",
+        "items": {
+          "enable": {
+            "description": "启用",
+            "hint": "启用后参与搜索与音质回退。",
+            "type": "bool",
+            "default": false
+          },
+          "cookies": {
+            "description": "Cookie",
+            "hint": "必须含 token 与 userid，可用扫码登录自动写入。",
+            "type": "text",
+            "default": ""
+          },
+          "quality": {
+            "description": "音质",
+            "hint": "酷狗当前只取到 128k，其余档位会自动落到标准音质。",
+            "type": "string",
+            "options": [
+              "master",
+              "surround",
+              "hires",
+              "lossless",
+              "exhigh",
+              "standard"
+            ],
+            "labels": [
+              "母带（Master）",
+              "沉浸声 / 全景声",
+              "Hi-Res（24bit 无损）",
+              "无损（FLAC）",
+              "高音质（320k）",
+              "标准（128k）"
+            ],
+            "default": "lossless"
+          },
+          "priority": {
+            "description": "优先级",
+            "type": "int",
+            "invisible": true,
+            "default": 4
+          },
+          "proxy": {
+            "description": "代理地址",
+            "type": "string",
+            "invisible": true,
+            "default": ""
+          }
+        }
+      },
+      "kuwo": {
+        "name": "酷我音乐",
+        "items": {
+          "enable": {
+            "description": "启用",
+            "hint": "免登录的兜底音源，支持歌单。",
+            "type": "bool",
+            "default": false
+          },
+          "quality": {
+            "description": "音质",
+            "hint": "拿不到自动降级；母带与沉浸声需要账号与曲目同时支持。",
+            "type": "string",
+            "options": [
+              "master",
+              "surround",
+              "hires",
+              "lossless",
+              "exhigh",
+              "standard"
+            ],
+            "labels": [
+              "母带（Master）",
+              "沉浸声 / 全景声",
+              "Hi-Res（24bit 无损）",
+              "无损（FLAC）",
+              "高音质（320k）",
+              "标准（128k）"
+            ],
+            "default": "lossless"
+          },
+          "priority": {
+            "description": "优先级",
+            "type": "int",
+            "invisible": true,
+            "default": 5
+          },
+          "proxy": {
+            "description": "代理地址",
+            "type": "string",
+            "invisible": true,
+            "default": ""
+          }
+        }
+      }
+    }
+  },
+  "listening_room_url": {
+    "description": "听歌房链接",
+    "type": "string",
+    "invisible": true,
+    "default": "https://zhalslar.top/listen"
+  }
+}

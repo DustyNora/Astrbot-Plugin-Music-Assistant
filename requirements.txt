@@ -1,0 +1,2 @@
+# Dependencies already provided by AstrBot do not need to be listed here.
+mutagen>=1.47

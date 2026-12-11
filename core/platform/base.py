@@ -1,0 +1,517 @@
+import asyncio
+import hashlib
+import json
+import os
+import uuid
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import ClassVar
+from urllib.parse import urlparse
+
+import aiofiles
+import aiohttp
+
+from astrbot.api import logger
+
+from ..audio_tools import probe_duration, sniff_audio_format, suffix_for_format
+from ..config import MusicPlayerItem, PluginConfig
+from ..model import Platform, Playlist, Song
+
+
+class BaseMusicPlayer(ABC):
+    """
+    全功能音乐平台基类 + HTTP 支持
+    子类必须实现：
+    - platform: 平台信息（包含名称和显示名称)
+    - fetch_songs: 获取歌曲列表
+    """
+
+    _registry: ClassVar[list[type["BaseMusicPlayer"]]] = []
+    """ 存储所有已注册的 MusicPlatform 类 """
+
+    platform: ClassVar[Platform]
+    """ 平台信息（包含名称和显示名称） """
+    supported_audio_qualities: ClassVar[tuple[str, ...]] = ("standard",)
+    """Audio quality identifiers supported by this platform."""
+    supports_playlist_import: ClassVar[bool] = False
+    """Whether this adapter can import a remote playlist."""
+    platform_cfg: MusicPlayerItem
+
+    HEADERS = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/120.0.0.0 Safari/537.36"
+        )
+    }
+
+    # 各平台 CDN 会校验来源页，缺 Referer 时音频地址直接 403
+    REFERER_HOSTS: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("music.126.net", "https://music.163.com/"),
+        ("music.163.com", "https://music.163.com/"),
+        ("kugou.com", "https://www.kugou.com/"),
+        ("kuwo.cn", "https://www.kuwo.cn/"),
+        ("qqmusic.qq.com", "https://y.qq.com/"),
+        ("qq.com", "https://y.qq.com/"),
+        ("migu.cn", "https://music.migu.cn/"),
+    )
+
+    AUDIO_CACHE_MAX_BYTES = 300 * 1024 * 1024
+    """音频缓存目录的体积上限，超出后按最旧优先清理。"""
+    AUDIO_CACHE_MAX_FILES = 80
+    """音频缓存目录的文件数上限，防止大量短音频撑爆句柄。"""
+
+    def __init__(self, config: PluginConfig):
+        self.cfg = config
+        self.platform_cfg = getattr(config.players, self.platform.name)
+        self.session: aiohttp.ClientSession | None = None
+        self._owns_session = False
+
+    def __init_subclass__(cls, **kwargs):
+        """自动注册子类到 _registry"""
+        super().__init_subclass__(**kwargs)
+        if ABC not in cls.__bases__:  # 跳过抽象类
+            BaseMusicPlayer._registry.append(cls)
+
+    @classmethod
+    def get_all_subclass(cls) -> list[type["BaseMusicPlayer"]]:
+        """获取所有已注册的 Parser 类"""
+        return cls._registry
+
+    # ---------- 子类必须实现 ----------
+
+    @abstractmethod
+    async def fetch_songs(
+        self, keyword: str, limit: int, extra: str | None = None
+    ) -> list[Song]:
+        """
+        搜索歌曲
+        :param keyword: 搜索关键字
+        :param limit: 搜索数量
+        :param extra: 额外参数
+        """
+        raise NotImplementedError
+
+    # ---------- 可复用方法 ----------
+    async def fetch_playlist(self, reference: str, limit: int = 1000) -> Playlist:
+        """Fetch a remote playlist when the adapter supports it.
+
+        Args:
+            reference: Platform playlist ID or a recognized share URL.
+            limit: Maximum number of songs to return.
+
+        Returns:
+            Normalized playlist metadata and songs.
+
+        Raises:
+            NotImplementedError: If this adapter has no playlist integration.
+        """
+        del reference, limit
+        raise NotImplementedError(
+            f"{self.platform.display_name} does not support playlist import"
+        )
+
+    # ---------- 账号相关（子类按需覆盖） ----------
+
+    def is_logged_in(self) -> bool:
+        """Whether an official account credential is available.
+
+        Returns:
+            True when the configured credentials allow account-level requests.
+        """
+        return False
+
+    async def user_playlists(self, limit: int = 50) -> list[Playlist]:
+        """List playlists owned by the configured account.
+
+        Args:
+            limit: Maximum number of playlists to return.
+
+        Returns:
+            Account playlists without their songs.
+
+        Raises:
+            NotImplementedError: If this adapter has no account integration.
+        """
+        del limit
+        raise NotImplementedError(
+            f"{self.platform.display_name} does not support account playlists"
+        )
+
+    async def daily_songs(self, limit: int = 30) -> list[Song]:
+        """Fetch the account's personal daily recommendations.
+
+        Args:
+            limit: Maximum number of songs to return.
+
+        Returns:
+            Recommended songs for the current day.
+
+        Raises:
+            NotImplementedError: If this adapter has no recommendation feed.
+        """
+        del limit
+        raise NotImplementedError(
+            f"{self.platform.display_name} does not support daily recommendations"
+        )
+
+    @staticmethod
+    def parse_cookies(cookie: str | None) -> dict[str, str]:
+        """Parse a pasted browser cookie header into a name/value mapping.
+
+        Args:
+            cookie: Raw ``a=1; b=2`` header, optionally spanning multiple lines.
+
+        Returns:
+            Cookie values keyed by name; empty names are skipped.
+        """
+        values: dict[str, str] = {}
+        for item in (cookie or "").replace("\r", "").replace("\n", ";").split(";"):
+            key, separator, value = item.strip().partition("=")
+            if separator and key.strip():
+                values[key.strip()] = value.strip()
+        return values
+
+    @abstractmethod
+    async def fetch_extra(self, song: Song) -> Song:
+        """Fetch platform-specific metadata required for sending a song.
+
+        Args:
+            song: Song whose metadata should be completed.
+
+        Returns:
+            The song with platform-specific metadata populated.
+
+        Raises:
+            NotImplementedError: If a platform does not implement metadata fetching.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def fetch_comments(self, song: Song) -> Song:
+        """Fetch platform-specific popular comments for a song.
+
+        Args:
+            song: Song whose comments should be fetched.
+
+        Returns:
+            The song with comments populated when available.
+
+        Raises:
+            NotImplementedError: If a platform does not implement comments.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def fetch_lyrics(self, song: Song) -> Song:
+        """Fetch platform-specific lyrics for a song.
+
+        Args:
+            song: Song whose lyrics should be fetched.
+
+        Returns:
+            The song with lyrics populated when available.
+
+        Raises:
+            NotImplementedError: If a platform does not implement lyrics.
+        """
+        raise NotImplementedError
+
+    async def resolve_lyrics(self, song: Song) -> Song:
+        """将歌词 URL 解析为歌词正文。"""
+        lyrics = song.lyrics.strip() if isinstance(song.lyrics, str) else ""
+        if not lyrics.startswith(("http://", "https://")):
+            return song
+
+        try:
+            async with self._get_session().get(
+                lyrics,
+                headers=self.HEADERS,
+                proxy=self.platform_cfg.proxy or None,
+            ) as resp:
+                if resp.status != 200:
+                    logger.warning(f"歌词 URL 请求返回 {resp.status}: {lyrics}")
+                    return song
+
+                content = (await resp.text()).strip("\ufeff").strip()
+                logger.debug(f"已成功解析歌词URL: {lyrics}")
+                if content:
+                    song.lyrics = content
+        except Exception as e:
+            logger.warning(f"{self.__class__.__name__} resolve_lyrics 失败: {e}")
+
+        return song
+
+    async def download_cover(self, url: str) -> bytes | None:
+        """Download a cover image using this platform's configured proxy.
+
+        Args:
+            url: Cover image URL.
+
+        Returns:
+            Image bytes, or None if the download fails.
+        """
+        try:
+            async with self._get_session().get(
+                url, proxy=self.platform_cfg.proxy or None
+            ) as response:
+                if response.status != 200:
+                    logger.warning(f"封面下载失败，HTTP 状态码：{response.status}")
+                    return None
+                return await response.read()
+        except Exception as e:
+            logger.warning(f"封面下载失败: {e}")
+            return None
+
+    async def download_audio(
+        self, song: Song, quality: str | None = None
+    ) -> Path | None:
+        """Download a song's audio to the shared temp directory.
+
+        成功下载的音频按「平台 + 歌曲 ID + 链接指纹」缓存，同一首歌重复点播
+        直接复用本地文件，不再走一遍解析 + 下载；缓存超出体积/数量上限时
+        按最旧优先清理。不同音质解析出的链接不同，天然落在不同缓存条目。
+
+        Args:
+            song: Song whose resolved audio URL should be downloaded.
+            quality: Requested audio quality, when supported by the platform.
+
+        Returns:
+            Path to the downloaded file, or None if the download fails.
+        """
+        del quality
+        if not song.audio_url:
+            return None
+
+        cache_dir = self.cfg.temp_dir / "audio_cache"
+        cached = self._audio_cache_lookup(song, cache_dir)
+        if cached is not None:
+            logger.debug(f"命中音频缓存：{cached.name}")
+            return cached
+
+        self.cfg.temp_dir.mkdir(parents=True, exist_ok=True)
+        part_path = self.cfg.temp_dir / f"{uuid.uuid4().hex}.part"
+        expected_ms = song.duration or 0
+        attempt_limit = 3
+
+        for attempt in range(1, attempt_limit + 1):
+            ok, reason = await self._download_to(song.audio_url, part_path)
+            if not ok:
+                part_path.unlink(missing_ok=True)
+                logger.warning(
+                    f"歌曲下载失败（第 {attempt}/{attempt_limit} 次）：{reason or '未知原因'}"
+                )
+                if attempt >= attempt_limit:
+                    return None
+                await asyncio.sleep(0.4 * attempt)
+                continue
+
+            # 服务端经常先返回 200 再提前断开，靠 Content-Length 抓不到，
+            # 这里再用真实时长兜底校验，避免把半首歌当成完整文件发出去。
+            if expected_ms:
+                duration = await probe_duration(part_path)
+                if duration and duration * 1000 < expected_ms * 0.9:
+                    logger.warning(
+                        f"歌曲下载不完整：期望约 {expected_ms / 1000:.0f} 秒，"
+                        f"实际 {duration:.0f} 秒，准备重试"
+                    )
+                    part_path.unlink(missing_ok=True)
+                    if attempt >= attempt_limit:
+                        return None
+                    await asyncio.sleep(0.4 * attempt)
+                    continue
+
+            suffix = suffix_for_format(sniff_audio_format(part_path))
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            file_path = cache_dir / self._audio_cache_name(song, suffix)
+            part_path.replace(file_path)
+            self._prune_audio_cache(cache_dir)
+            logger.debug(f"歌曲下载完成，缓存于：{file_path}")
+            return file_path
+
+        return None
+
+    def _audio_cache_name(self, song: Song, suffix: str) -> str:
+        """构造音频缓存文件名：平台 + 歌曲 ID + 链接指纹，保证同名同内容。"""
+        url_hash = hashlib.md5((song.audio_url or "").encode()).hexdigest()[:8]
+        song_id = (song.id or "unknown").replace(os.sep, "_")[:60]
+        return f"audio_{self.platform.name}_{song_id}_{url_hash}{suffix}"
+
+    def _audio_cache_lookup(self, song: Song, cache_dir: Path) -> Path | None:
+        """查找已缓存的音频文件；不存在或为空时返回 None。
+
+        按「平台 + 歌曲 ID + 链接指纹」精确匹配：同一首歌换了解析链接
+        （链接过期重新解析）或请求了不同音质时，不会命中旧条目。
+        """
+        if not (song.id and song.audio_url):
+            return None
+        url_hash = hashlib.md5(song.audio_url.encode()).hexdigest()[:8]
+        pattern = f"audio_{self.platform.name}_{song.id}_{url_hash}.*"
+        try:
+            for cached in cache_dir.glob(pattern):
+                if cached.is_file() and cached.stat().st_size > 0:
+                    return cached
+        except OSError:
+            pass
+        return None
+
+    def _prune_audio_cache(self, cache_dir: Path) -> None:
+        """缓存超出体积/数量上限时，按修改时间从旧到新清理。"""
+        try:
+            entries = [
+                (path, path.stat())
+                for path in cache_dir.glob("audio_*")
+                if path.is_file()
+            ]
+        except OSError:
+            return
+        total = sum(stat.st_size for _, stat in entries)
+        if (
+            len(entries) <= self.AUDIO_CACHE_MAX_FILES
+            and total <= self.AUDIO_CACHE_MAX_BYTES
+        ):
+            return
+        entries.sort(key=lambda item: item[1].st_mtime)
+        for path, stat in entries:
+            if (
+                len(entries) <= self.AUDIO_CACHE_MAX_FILES
+                and total <= self.AUDIO_CACHE_MAX_BYTES
+            ):
+                break
+            try:
+                path.unlink(missing_ok=True)
+                total -= stat.st_size
+                entries.pop(0)
+                logger.debug(f"清理音频缓存：{path.name}")
+            except OSError:
+                break
+
+    def _download_headers(self, url: str) -> dict[str, str]:
+        """补齐音频下载请求头，按 CDN 域名带上来源页。"""
+        headers = dict(self.HEADERS)
+        host = urlparse(url).netloc.lower()
+        for suffix, referer in self.REFERER_HOSTS:
+            if host == suffix or host.endswith(f".{suffix}"):
+                headers["Referer"] = referer
+                headers["Origin"] = referer.rstrip("/")
+                break
+        return headers
+
+    async def _download_to(self, url: str, file_path: Path) -> tuple[bool, str]:
+        """把 URL 内容完整写入目标文件。
+
+        Args:
+            url: 音频地址。
+            file_path: 写入目标（通常是 .part 临时文件）。
+
+        Returns:
+            ``(是否成功, 失败原因)``。
+        """
+        try:
+            async with self._get_session().get(
+                url,
+                headers=self._download_headers(url),
+                proxy=self.platform_cfg.proxy or None,
+                timeout=aiohttp.ClientTimeout(total=180, sock_read=60),
+            ) as response:
+                if response.status != 200:
+                    return False, f"HTTP {response.status}"
+                expected_size = None
+                expected = response.headers.get("Content-Length")
+                if expected:
+                    try:
+                        expected_size = int(expected)
+                    except ValueError:
+                        expected_size = None
+                downloaded = 0
+                async with aiofiles.open(file_path, "wb") as file:
+                    async for chunk in response.content.iter_chunked(64 * 1024):
+                        await file.write(chunk)
+                        downloaded += len(chunk)
+                if expected_size is not None and downloaded != expected_size:
+                    return (
+                        False,
+                        f"文件不完整：期望 {expected_size} 字节，实际 {downloaded} 字节",
+                    )
+                if downloaded == 0:
+                    return False, "返回内容为空"
+                return True, ""
+        except Exception as e:
+            return False, f"{type(e).__name__}: {e}"
+
+    async def close(self):
+        """Close the default HTTP session if it was created."""
+        if self._owns_session and self.session and not self.session.closed:
+            await self.session.close()
+
+    def _get_session(self) -> aiohttp.ClientSession:
+        """Create the default session on demand.
+
+        Returns:
+            The adapter's configured session or a lazily created default session.
+        """
+        if self.session is None:
+            self.session = aiohttp.ClientSession()
+            self._owns_session = True
+        return self.session
+
+    # ---------- 内部 HTTP 方法 ----------
+
+    async def _request(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        data: dict | None = None,
+        headers: dict | None = None,
+        cookies: dict | None = None,
+        ssl: bool = True,
+        timeout: float = 20,
+    ):
+        headers = headers or self.HEADERS
+        proxy = self.platform_cfg.proxy or None
+        session = self._get_session()
+        request_timeout = aiohttp.ClientTimeout(total=timeout)
+
+        if method.upper() == "POST":
+            async with session.post(
+                url,
+                data=data,
+                headers=headers,
+                cookies=cookies,
+                ssl=ssl,
+                proxy=proxy or None,
+                timeout=request_timeout,
+            ) as resp:
+                return await self._parse_response(resp)
+
+        async with session.get(
+            url,
+            headers=headers,
+            cookies=cookies,
+            ssl=ssl,
+            proxy=proxy or None,
+            timeout=request_timeout,
+        ) as resp:
+            return await self._parse_response(resp)
+
+    async def _parse_response(self, resp: aiohttp.ClientResponse):
+        try:
+            resp_text = await resp.text()
+
+            if resp.status != 200:
+                logger.warning(f"HTTP 请求返回 {resp.status}: {resp_text[:200]}")
+                return None
+
+            if not resp_text.strip():
+                logger.warning("HTTP 响应为空")
+                return None
+
+            try:
+                return json.loads(resp_text)
+            except json.JSONDecodeError:
+                return resp_text
+
+        except Exception as e:
+            logger.warning(f"解析响应失败: {e}")
+            return None

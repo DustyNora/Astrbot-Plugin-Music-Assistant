@@ -1,0 +1,343 @@
+[
+  {
+    "id": "hyw_1_3_1",
+    "name": "HYWmusic 公益版 v1.3.1",
+    "file": "hyw_v1.3.1.js",
+    "api_base": "https://23.254.145.153",
+    "card_key": "6C1F-53W0-GRKI-EVFG",
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "qs",
+      "mg"
+    ],
+    "qualities": {
+      "wy": [
+        "128k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ],
+      "tx": [
+        "128k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ],
+      "kg": [
+        "128k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ],
+      "kw": [
+        "128k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ],
+      "qs": [
+        "128k",
+        "320k",
+        "flac"
+      ],
+      "mg": [
+        "128k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ]
+    }
+  },
+  {
+    "id": "huibi",
+    "name": "回避聚合 V0.0.1",
+    "file": "huibi_v0.0.1.js",
+    "api_base": "http://103.79.184.97",
+    "card_key": "MOLAN-BAIJI",
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "qs",
+      "mg"
+    ],
+    "qualities": {
+      "wy": [
+        "128k",
+        "320k",
+        "flac"
+      ],
+      "tx": [
+        "128k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ],
+      "kg": [
+        "128k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ],
+      "kw": [
+        "128k",
+        "320k",
+        "flac"
+      ],
+      "qs": [
+        "128k",
+        "320k"
+      ],
+      "mg": [
+        "128k",
+        "320k",
+        "flac"
+      ]
+    }
+  },
+  {
+    "id": "molan",
+    "name": "墨澜音乐源 v2.3.5",
+    "file": "molan_v2.3.5.js",
+    "api_base": "http://103.79.184.97",
+    "card_key": "MOLAN-BAIJI",
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "qs",
+      "mg"
+    ],
+    "qualities": {
+      "wy": [
+        "128k",
+        "320k",
+        "flac"
+      ],
+      "tx": [
+        "128k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ],
+      "kg": [
+        "128k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ],
+      "kw": [
+        "128k",
+        "192k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ],
+      "qs": [
+        "128k",
+        "320k",
+        "flac"
+      ],
+      "mg": [
+        "128k",
+        "320k",
+        "flac",
+        "flac24bit"
+      ]
+    }
+  },
+  {
+    "id": "qdy",
+    "name": "全豆要聚合音源 v9.3",
+    "channels": [
+      "gd",
+      "sayqz",
+      "suyin",
+      "haitang_php",
+      "nianxin",
+      "kuwo_mobi"
+    ],
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "mg"
+    ],
+    "desc": "GD 主接口 + 溯音 + 长青/念心模板 + 酷我官方"
+  },
+  {
+    "id": "xinghai",
+    "name": "星海音乐源 v3.2.22",
+    "channels": [
+      "zddyr",
+      "gd",
+      "chksz",
+      "sayqz"
+    ],
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "mg"
+    ],
+    "desc": "星海自建 API（服务器令牌）+ GD + ChKsZ"
+  },
+  {
+    "id": "feichangdao",
+    "name": "非常刀聚合音源 v5",
+    "channels": [
+      "chksz",
+      "gd",
+      "suyin",
+      "haitang_php",
+      "nianxin",
+      "kuwo_mobi"
+    ],
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "mg"
+    ],
+    "desc": "ChKsZ + 星海(GD) + 溯音 + 长青/念心模板"
+  },
+  {
+    "id": "changqing",
+    "name": "长青SVIP 音源 v1.3.0",
+    "channels": [
+      "haitang_php",
+      "nianxin",
+      "kuwo_mobi"
+    ],
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "mg"
+    ],
+    "desc": "长青海棠模板直链"
+  },
+  {
+    "id": "helloworld_260925",
+    "name": "HelloWorld 音源 260925",
+    "channels": [
+      "haitang_resolve",
+      "toside",
+      "zddyr",
+      "tang",
+      "kuwo_mobi",
+      "nianxin"
+    ],
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "mg"
+    ],
+    "desc": "海棠 resolve-url + toside + 星海 + 棠 + 酷我官方"
+  },
+  {
+    "id": "xinglan",
+    "name": "星澜聚合音源 v4.0.2",
+    "channels": [
+      "vkeys",
+      "haitang_resolve",
+      "suyin",
+      "gd",
+      "kuwo_mobi"
+    ],
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "mg"
+    ],
+    "desc": "落月(QQ 主线路) + 云记海棠 + 溯音 + GD"
+  },
+  {
+    "id": "jiexiang",
+    "name": "杰翔聚合音源 v2.3.0",
+    "channels": [
+      "toside",
+      "haitang_resolve",
+      "chksz",
+      "gd",
+      "sayqz",
+      "tang"
+    ],
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "mg"
+    ],
+    "desc": "toside 网关 + 海棠 + ChKsZ + GD"
+  },
+  {
+    "id": "qingliang",
+    "name": "轻量音源 v2.1.0",
+    "channels": [
+      "gd",
+      "wwwweb",
+      "xunhuisi",
+      "lzm",
+      "yutang",
+      "kangqi",
+      "qjqq",
+      "kuwo_mobi",
+      "netease_free"
+    ],
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw"
+    ],
+    "desc": "四平台多线并行：GD + wwwweb + QQ/网易微接口 + 酷我官方"
+  },
+  {
+    "id": "huanyin",
+    "name": "幻音音源 v3",
+    "channels": [
+      "sayqz",
+      "xcvts_migu",
+      "netease_free"
+    ],
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "mg"
+    ],
+    "desc": "SayQz 多平台直链 + 咪咕搜索式解析"
+  },
+  {
+    "id": "huibq",
+    "name": "Huibq 音源 v1.2.0",
+    "channels": [
+      "huibq",
+      "gd"
+    ],
+    "platforms": [
+      "wy",
+      "tx",
+      "kg",
+      "kw",
+      "mg"
+    ],
+    "desc": "Huibq onrender 网关（128k/320k）+ GD 补无损"
+  }
+]

@@ -1,0 +1,6 @@
+__pycache__/
+.pytest_cache/
+.test-data/
+.test-tmp/
+_preview/
+core/platform/test.py

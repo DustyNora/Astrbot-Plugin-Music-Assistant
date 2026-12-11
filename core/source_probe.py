@@ -1,0 +1,344 @@
+from __future__ import annotations
+
+"""音源平台 / 音质可用性检测（参考 CeruMusic 的音源测速）。
+
+探测流程：对当前生效音源的每个平台，先用插件自带的搜索适配器找一首真实歌曲，
+再让音源的解析通道按音质从高到低逐档解析；哪一档能拿到播放地址、用了哪条
+通道、耗时多少，都会记录下来。结果缓存到 ``<data_dir>/lx_probe.json``，
+控制台直接读缓存，手动触发时才重新探测。
+
+探测使用独立的超时与健康状态，不影响正式点歌时的通道冷却。
+"""
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from astrbot.api import logger
+
+from .lx_channels import RESOLVERS, ChannelContext, channels_for
+
+PROBE_KEYWORD = "晴天 周杰伦"
+QUALITY_ORDER: tuple[str, ...] = ("flac24bit", "flac", "320k", "128k")
+PLATFORM_LABELS: dict[str, str] = {
+    "wy": "网易云",
+    "tx": "QQ音乐",
+    "kg": "酷狗",
+    "kw": "酷我",
+    "mg": "咪咕",
+    "qs": "汽水",
+}
+QUALITY_LABELS: dict[str, str] = {
+    "flac24bit": "24bit",
+    "flac": "无损",
+    "320k": "320k",
+    "128k": "128k",
+}
+MAX_CHANNELS_PER_QUALITY = 3
+PROBE_TIMEOUT = 8.0
+
+
+class SourceProbe:
+    """Run and cache platform/quality availability checks for the LX source."""
+
+    STALE_AFTER = 6 * 60 * 60
+
+    def __init__(self, data_dir: Path | None):
+        self.cache_path = Path(data_dir) / "lx_probe.json" if data_dir else None
+
+    # ---------- cache ----------
+
+    def cached(self) -> dict[str, Any] | None:
+        """Return the last probe result, flagged stale after six hours."""
+        if self.cache_path is None:
+            return None
+        try:
+            data = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        data = dict(data)
+        age = max(0, int(time.time() - int(data.get("probed_at") or 0)))
+        data["age"] = age
+        data["stale"] = age > self.STALE_AFTER
+        return data
+
+    def _save(self, result: dict[str, Any]) -> None:
+        if self.cache_path is None:
+            return
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self.cache_path.with_suffix(".tmp")
+            temp.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            temp.replace(self.cache_path)
+        except OSError as exc:
+            logger.warning(f"LX probe result could not be saved: {exc}")
+
+    @staticmethod
+    def pick_best_source(result: dict[str, Any]) -> str | None:
+        """从自动匹配结果里选出一个覆盖最广、音质最高的内置音源。
+
+        评分：每个平台按能解析的最高音质打分（128k=1、320k=2、flac=3、
+        flac24bit=4），取各音源所有平台得分之和，最高者胜出；并列时优先
+        覆盖平台更多的那一个。
+        """
+        if not result or not result.get("auto"):
+            return None
+        quality_score = {"128k": 1, "320k": 2, "flac": 3, "flac24bit": 4}
+        scores: dict[str, tuple[int, int]] = {}
+        for source_id, detail in (result.get("sources") or {}).items():
+            total = 0
+            covered = 0
+            for platform_info in (detail.get("platforms") or {}).values():
+                best = 0
+                for quality, entry in (platform_info.get("qualities") or {}).items():
+                    if entry.get("ok"):
+                        best = max(best, quality_score.get(quality, 0))
+                total += best
+                if best:
+                    covered += 1
+            scores[source_id] = (total, covered)
+        if not scores:
+            return None
+        # 按（总分，覆盖平台数）降序，取第一
+        return max(scores, key=lambda key: scores[key])
+
+    # ---------- probe ----------
+
+    async def run(self, player, source_id: str | None = None) -> dict[str, Any]:
+        """Probe every platform of a source.
+
+        Args:
+            player: The LX adapter (for search adapters and the request client).
+            source_id: ``None`` probes the active source; a built-in source id
+                probes that specific profile; ``"auto"`` probes every built-in
+                source and returns a per-platform best-source summary.
+        """
+        if source_id == "auto":
+            return await self._run_all_builtin(player)
+
+        source = await self._resolve_source(player, source_id)
+        if source is None:
+            result: dict[str, Any] = {
+                "probed_at": int(time.time()),
+                "source": str(source_id or "?"),
+                "error": "未知音源",
+                "platforms": {},
+            }
+            self._save(result)
+            return result
+        return await self._probe_source(player, source, persist=True)
+
+    async def _resolve_source(self, player, source_id: str | None) -> dict | None:
+        """Return the source dict for the active source or a named built-in."""
+        if not source_id:
+            return await player._ensure_subscription()
+        options_getter = getattr(player, "builtin_options", None)
+        options = options_getter() if callable(options_getter) else []
+        options = {item["id"]: item for item in options}
+        item = options.get(source_id)
+        if item is None:
+            return None
+        channels = [str(value).strip().lower() for value in item.get("channels") or []]
+        platforms = tuple(
+            str(value).strip().lower() for value in item.get("platforms") or ()
+        )
+        from .lx_channels import profile_qualities
+
+        limits = player.QUALITY_LIMITS
+        return {
+            "name": str(item.get("name") or source_id),
+            "channels": channels or ["toside"],
+            "platforms": platforms,
+            "qualities": {
+                platform: list(
+                    profile_qualities(
+                        channels, platform, limits.get(platform, player.supported_audio_qualities)
+                    )
+                )
+                for platform in platforms
+            },
+            "origin": "builtin",
+            "api_base": "",
+            "card_key": "",
+        }
+
+    async def _run_all_builtin(self, player) -> dict[str, Any]:
+        """Probe every built-in source and pick the best one per platform."""
+        options_getter = getattr(player, "builtin_options", None)
+        options = options_getter() if callable(options_getter) else []
+        results: dict[str, Any] = {}
+        for item in options:
+            source = await self._resolve_source(player, item["id"])
+            if source is None:
+                continue
+            results[item["id"]] = await self._probe_source(player, source, persist=False)
+
+        # 汇总：每个平台选出可解析最高音质的音源
+        best_by_platform: dict[str, dict[str, Any]] = {}
+        for source_id, result in results.items():
+            for platform, detail in (result.get("platforms") or {}).items():
+                for quality in QUALITY_ORDER:
+                    entry = (detail.get("qualities") or {}).get(quality)
+                    if entry and entry.get("ok"):
+                        current = best_by_platform.get(platform)
+                        if current is None or QUALITY_ORDER.index(quality) < QUALITY_ORDER.index(
+                            current["quality"]
+                        ):
+                            best_by_platform[platform] = {
+                                "source_id": source_id,
+                                "source": result.get("source"),
+                                "quality": quality,
+                                "channel": entry.get("channel"),
+                            }
+                        break  # 该音源该平台只取最高可用档
+
+        summary: dict[str, Any] = {
+            "probed_at": int(time.time()),
+            "source": "自动匹配",
+            "auto": True,
+            "sources": results,
+            "best": best_by_platform,
+            "platforms": {
+                platform: {
+                    "ok": True,
+                    "name": PLATFORM_LABELS.get(platform, platform),
+                    "reason": f"{info['source']} · {QUALITY_LABELS.get(info['quality'], info['quality'])}",
+                    "qualities": {
+                        quality: (
+                            {"ok": True, "channel": info["channel"]}
+                            if quality == info["quality"]
+                            else {"ok": False}
+                        )
+                        for quality in QUALITY_ORDER
+                    },
+                    "best_source": info["source_id"],
+                }
+                for platform, info in best_by_platform.items()
+            },
+        }
+        summary["ok"] = bool(best_by_platform)
+        summary["bestSource"] = self.pick_best_source(summary)
+        self._save(summary)
+        return summary
+
+    async def _probe_source(
+        self, player, source: dict, persist: bool
+    ) -> dict[str, Any]:
+        """Probe one source's platforms; optionally cache the result."""
+        channels = [str(item).strip().lower() for item in source.get("channels") or ["toside"]]
+        platforms = [
+            str(platform)
+            for platform in source.get("platforms") or ()
+            if str(platform) in player.SOURCE_BACKENDS
+        ]
+        allowed_qualities = {
+            str(key): [str(value).strip().lower() for value in values]
+            for key, values in (source.get("qualities") or {}).items()
+            if isinstance(values, list)
+        }
+
+        result: dict[str, Any] = {
+            "probed_at": int(time.time()),
+            "source": str(source.get("name") or ""),
+            "channels": channels,
+            "platforms": {},
+        }
+        if not platforms:
+            result["error"] = "当前音源没有可用平台"
+            if persist:
+                self._save(result)
+            return result
+
+        semaphore = asyncio.Semaphore(3)
+
+        async def guarded(platform: str):
+            async with semaphore:
+                try:
+                    return platform, await self._probe_platform(
+                        player, platform, channels, allowed_qualities
+                    )
+                except Exception as exc:  # noqa: BLE001 - 单平台失败不影响整体
+                    logger.debug(f"LX probe {platform} crashed: {exc}")
+                    return platform, {
+                        "ok": False,
+                        "reason": f"探测异常：{type(exc).__name__}",
+                        "qualities": {},
+                    }
+
+        outcomes = await asyncio.gather(*(guarded(platform) for platform in platforms))
+        for platform, detail in outcomes:
+            result["platforms"][platform] = detail
+        result["ok"] = bool(any(detail.get("ok") for _, detail in outcomes))
+        if persist:
+            self._save(result)
+        return result
+
+    async def _probe_platform(
+        self,
+        player,
+        platform: str,
+        channels: list[str],
+        allowed_qualities: dict[str, list[str]],
+    ) -> dict[str, Any]:
+        """Probe one platform: search a real song, then resolve per quality."""
+        songs = await player._search_sub_source(PROBE_KEYWORD, 1, platform)
+        song = songs[0] if songs else None
+        detail: dict[str, Any] = {"ok": False, "qualities": {}, "name": PLATFORM_LABELS.get(platform, platform)}
+        if song is None:
+            detail["reason"] = "搜索无结果"
+            return detail
+        params = player._song_params(song)
+        if not params:
+            detail["reason"] = "歌曲缺少平台标识"
+            return detail
+
+        detail["song"] = " - ".join(part for part in (song.name, song.artists) if part)
+        ctx = ChannelContext(
+            request=player._request,
+            api_base=player._api_base(),
+            card_key=player._card_key(),
+            keyword=f"{song.name or ''} {song.artists or ''}".strip(),
+            timeout=PROBE_TIMEOUT,
+        )
+        ids = dict(params)
+
+        allowed = (
+            allowed_qualities.get(platform)
+            or player.QUALITY_LIMITS.get(platform, player.supported_audio_qualities)
+        )
+        proven: set[str] = set()
+        for quality in QUALITY_ORDER:
+            if quality not in allowed:
+                continue
+            candidates = channels_for(platform, quality, channels)
+            # 已经验证过能出链接的通道优先，省掉重复撞墙
+            candidates.sort(key=lambda name: 0 if name in proven else 1)
+            entry: dict[str, Any] = {"ok": False}
+            for name in candidates[:MAX_CHANNELS_PER_QUALITY]:
+                resolver = RESOLVERS.get(name)
+                if resolver is None:
+                    continue
+                started = time.monotonic()
+                try:
+                    payload = await resolver(ctx, platform, quality, ids)
+                except Exception as exc:  # noqa: BLE001
+                    entry["error"] = f"{name}: {type(exc).__name__}"
+                    logger.debug(f"LX probe {platform}/{quality} via {name}: {exc}")
+                    continue
+                latency = int((time.monotonic() - started) * 1000)
+                if payload:
+                    entry.update({"ok": True, "channel": name, "latency_ms": latency})
+                    entry.pop("error", None)
+                    proven.add(name)
+                    detail["ok"] = True
+                    break
+                entry["error"] = f"{name}: 无链接"
+            detail["qualities"][quality] = entry
+        return detail
+
+
+__all__ = ["SourceProbe", "PLATFORM_LABELS", "QUALITY_LABELS", "PROBE_KEYWORD"]

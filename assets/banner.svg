@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="170" viewBox="0 0 720 170" role="img" aria-label="Astrbot Plugin Music Assistant">
+  <title>Astrbot Plugin Music Assistant</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#262b33"/>
+      <stop offset="55%" stop-color="#1a1e25"/>
+      <stop offset="100%" stop-color="#111318"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.26" cy="0.12" r="0.8">
+      <stop offset="0%" stop-color="#07c160" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#07c160" stop-opacity="0"/>
+    </radialGradient>
+    <!-- 底比图标本身压暗一档，避免纯白在深色横幅上过亮 -->
+    <linearGradient id="tile" x1="30" y1="10" x2="330" y2="351" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f4fbf7"/>
+      <stop offset="1" stop-color="#d2e9dd"/>
+    </linearGradient>
+    <linearGradient id="note" x1="180" y1="60" x2="180" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2ed47f"/>
+      <stop offset="1" stop-color="#07c160"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="170" rx="16" fill="url(#bg)"/>
+  <rect width="720" height="170" rx="16" fill="url(#glow)"/>
+  <rect x="44" y="166" width="3" height="4" rx="1.5" fill="#07c160" fill-opacity="0.03"/>
+  <rect x="54.6" y="165.7" width="3" height="4.3" rx="1.5" fill="#07c160" fill-opacity="0.033"/>
+  <rect x="65.2" y="164.8" width="3" height="5.2" rx="1.5" fill="#07c160" fill-opacity="0.037"/>
+  <rect x="75.8" y="165.1" width="3" height="4.9" rx="1.5" fill="#07c160" fill-opacity="0.041"/>
+  <rect x="86.4" y="163.5" width="3" height="6.5" rx="1.5" fill="#07c160" fill-opacity="0.046"/>
+  <rect x="97" y="163" width="3" height="7" rx="1.5" fill="#07c160" fill-opacity="0.051"/>
+  <rect x="107.6" y="163.6" width="3" height="6.4" rx="1.5" fill="#07c160" fill-opacity="0.056"/>
+  <rect x="118.2" y="160.7" width="3" height="9.3" rx="1.5" fill="#07c160" fill-opacity="0.061"/>
+  <rect x="128.8" y="162.9" width="3" height="7.1" rx="1.5" fill="#07c160" fill-opacity="0.066"/>
+  <rect x="139.4" y="159.9" width="3" height="10.1" rx="1.5" fill="#07c160" fill-opacity="0.071"/>
+  <rect x="150" y="159.2" width="3" height="10.8" rx="1.5" fill="#07c160" fill-opacity="0.076"/>
+  <rect x="160.6" y="161.7" width="3" height="8.3" rx="1.5" fill="#07c160" fill-opacity="0.081"/>
+  <rect x="171.2" y="156.5" width="3" height="13.5" rx="1.5" fill="#07c160" fill-opacity="0.086"/>
+  <rect x="181.8" y="160.3" width="3" height="9.7" rx="1.5" fill="#07c160" fill-opacity="0.09"/>
+  <rect x="192.4" y="156.8" width="3" height="13.2" rx="1.5" fill="#07c160" fill-opacity="0.095"/>
+  <rect x="203" y="155.4" width="3" height="14.6" rx="1.5" fill="#07c160" fill-opacity="0.099"/>
+  <rect x="213.6" y="160.4" width="3" height="9.6" rx="1.5" fill="#07c160" fill-opacity="0.103"/>
+  <rect x="224.2" y="152.9" width="3" height="17.1" rx="1.5" fill="#07c160" fill-opacity="0.107"/>
+  <rect x="234.8" y="157.8" width="3" height="12.2" rx="1.5" fill="#07c160" fill-opacity="0.111"/>
+  <rect x="245.4" y="154.5" width="3" height="15.5" rx="1.5" fill="#07c160" fill-opacity="0.114"/>
+  <rect x="256" y="152.3" width="3" height="17.7" rx="1.5" fill="#07c160" fill-opacity="0.117"/>
+  <rect x="266.6" y="159.9" width="3" height="10.1" rx="1.5" fill="#07c160" fill-opacity="0.12"/>
+  <rect x="277.2" y="150.5" width="3" height="19.5" rx="1.5" fill="#07c160" fill-opacity="0.122"/>
+  <rect x="287.8" y="155.6" width="3" height="14.4" rx="1.5" fill="#07c160" fill-opacity="0.125"/>
+  <rect x="298.4" y="153.5" width="3" height="16.5" rx="1.5" fill="#07c160" fill-opacity="0.126"/>
+  <rect x="309" y="150.3" width="3" height="19.7" rx="1.5" fill="#07c160" fill-opacity="0.128"/>
+  <rect x="319.6" y="160.2" width="3" height="9.8" rx="1.5" fill="#07c160" fill-opacity="0.129"/>
+  <rect x="330.2" y="149.5" width="3" height="20.5" rx="1.5" fill="#07c160" fill-opacity="0.13"/>
+  <rect x="340.8" y="154.3" width="3" height="15.7" rx="1.5" fill="#07c160" fill-opacity="0.13"/>
+  <rect x="351.4" y="153.7" width="3" height="16.3" rx="1.5" fill="#07c160" fill-opacity="0.13"/>
+  <rect x="362" y="149.7" width="3" height="20.3" rx="1.5" fill="#07c160" fill-opacity="0.13"/>
+  <rect x="372.6" y="160.8" width="3" height="9.2" rx="1.5" fill="#07c160" fill-opacity="0.129"/>
+  <rect x="383.2" y="150" width="3" height="20" rx="1.5" fill="#07c160" fill-opacity="0.128"/>
+  <rect x="393.8" y="154" width="3" height="16" rx="1.5" fill="#07c160" fill-opacity="0.126"/>
+  <rect x="404.4" y="155.1" width="3" height="14.9" rx="1.5" fill="#07c160" fill-opacity="0.125"/>
+  <rect x="415" y="150.6" width="3" height="19.4" rx="1.5" fill="#07c160" fill-opacity="0.122"/>
+  <rect x="425.6" y="160.5" width="3" height="9.5" rx="1.5" fill="#07c160" fill-opacity="0.12"/>
+  <rect x="436.2" y="152.1" width="3" height="17.9" rx="1.5" fill="#07c160" fill-opacity="0.117"/>
+  <rect x="446.8" y="154.9" width="3" height="15.1" rx="1.5" fill="#07c160" fill-opacity="0.114"/>
+  <rect x="457.4" y="157.3" width="3" height="12.7" rx="1.5" fill="#07c160" fill-opacity="0.111"/>
+  <rect x="468" y="153" width="3" height="17" rx="1.5" fill="#07c160" fill-opacity="0.107"/>
+  <rect x="478.6" y="160.9" width="3" height="9.1" rx="1.5" fill="#07c160" fill-opacity="0.103"/>
+  <rect x="489.2" y="155.2" width="3" height="14.8" rx="1.5" fill="#07c160" fill-opacity="0.099"/>
+  <rect x="499.8" y="157.1" width="3" height="12.9" rx="1.5" fill="#07c160" fill-opacity="0.095"/>
+  <rect x="510.4" y="160" width="3" height="10" rx="1.5" fill="#07c160" fill-opacity="0.09"/>
+  <rect x="521" y="156.6" width="3" height="13.4" rx="1.5" fill="#07c160" fill-opacity="0.086"/>
+  <rect x="531.6" y="162" width="3" height="8" rx="1.5" fill="#07c160" fill-opacity="0.081"/>
+  <rect x="542.2" y="159" width="3" height="11" rx="1.5" fill="#07c160" fill-opacity="0.076"/>
+  <rect x="552.8" y="160.1" width="3" height="9.9" rx="1.5" fill="#07c160" fill-opacity="0.071"/>
+  <rect x="563.4" y="162.7" width="3" height="7.3" rx="1.5" fill="#07c160" fill-opacity="0.066"/>
+  <rect x="574" y="160.7" width="3" height="9.3" rx="1.5" fill="#07c160" fill-opacity="0.061"/>
+  <rect x="584.6" y="163.7" width="3" height="6.3" rx="1.5" fill="#07c160" fill-opacity="0.056"/>
+  <rect x="595.2" y="162.9" width="3" height="7.1" rx="1.5" fill="#07c160" fill-opacity="0.051"/>
+  <rect x="605.8" y="163.6" width="3" height="6.4" rx="1.5" fill="#07c160" fill-opacity="0.046"/>
+  <rect x="616.4" y="165" width="3" height="5" rx="1.5" fill="#07c160" fill-opacity="0.041"/>
+  <rect x="627" y="164.8" width="3" height="5.2" rx="1.5" fill="#07c160" fill-opacity="0.037"/>
+  <rect x="637.6" y="165.7" width="3" height="4.3" rx="1.5" fill="#07c160" fill-opacity="0.033"/>
+  <rect x="648.2" y="166" width="3" height="4" rx="1.5" fill="#07c160" fill-opacity="0.03"/>
+  <svg x="38" y="56" width="58" height="58" viewBox="0 0 361 361">
+    <path d="M360 112.61c0-4.3 0-8.6-.02-12.9-.02-3.62-.06-7.24-.16-10.86-.21-7.89-.68-15.84-2.08-23.64-1.42-7.92-3.75-15.29-7.41-22.49a75.63 75.63 0 0 0-33.06-33.05c-7.19-3.66-14.56-5.98-22.47-7.41C287 .86 279.04.39 271.15.18c-3.62-.1-7.24-.14-10.86-.16-4.3-.02-8.6-.02-12.9-.02H112.61c-4.3 0-8.6 0-12.9.02-3.62.02-7.24.06-10.86.16C80.96.4 73 .86 65.2 2.27c-7.92 1.42-15.28 3.75-22.47 7.41A75.63 75.63 0 0 0 9.67 42.73c-3.66 7.2-5.99 14.57-7.41 22.49C.86 73.02.39 80.98.18 88.86.08 92.48.04 96.1.02 99.72 0 104.01 0 108.31 0 112.61v134.77c0 4.3 0 8.6.02 12.9.02 3.62.06 7.24.16 10.86.21 7.89.68 15.84 2.08 23.64 1.42 7.92 3.75 15.29 7.41 22.49a75.63 75.63 0 0 0 33.06 33.05c7.19 3.66 14.56 5.98 22.47 7.41 7.8 1.4 15.76 1.87 23.65 2.08 3.62.1 7.24.14 10.86.16 4.3.03 8.6.02 12.9.02h134.77c4.3 0 8.6 0 12.9-.02 3.62-.02 7.24-.06 10.86-.16 7.89-.21 15.85-.68 23.65-2.08 7.92-1.42 15.28-3.75 22.47-7.41a75.63 75.63 0 0 0 33.06-33.05c3.66-7.2 5.99-14.57 7.41-22.49 1.4-7.8 1.87-15.76 2.08-23.64.1-3.62.14-7.24.16-10.86.03-4.3.02-8.6.02-12.9V112.61z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#tile)"/>
+    <path d="M360 112.61c0-4.3 0-8.6-.02-12.9-.02-3.62-.06-7.24-.16-10.86-.21-7.89-.68-15.84-2.08-23.64-1.42-7.92-3.75-15.29-7.41-22.49a75.63 75.63 0 0 0-33.06-33.05c-7.19-3.66-14.56-5.98-22.47-7.41C287 .86 279.04.39 271.15.18c-3.62-.1-7.24-.14-10.86-.16-4.3-.02-8.6-.02-12.9-.02H112.61c-4.3 0-8.6 0-12.9.02-3.62.02-7.24.06-10.86.16C80.96.4 73 .86 65.2 2.27c-7.92 1.42-15.28 3.75-22.47 7.41A75.63 75.63 0 0 0 9.67 42.73c-3.66 7.2-5.99 14.57-7.41 22.49C.86 73.02.39 80.98.18 88.86.08 92.48.04 96.1.02 99.72 0 104.01 0 108.31 0 112.61v134.77c0 4.3 0 8.6.02 12.9.02 3.62.06 7.24.16 10.86.21 7.89.68 15.84 2.08 23.64 1.42 7.92 3.75 15.29 7.41 22.49a75.63 75.63 0 0 0 33.06 33.05c7.19 3.66 14.56 5.98 22.47 7.41 7.8 1.4 15.76 1.87 23.65 2.08 3.62.1 7.24.14 10.86.16 4.3.03 8.6.02 12.9.02h134.77c4.3 0 8.6 0 12.9-.02 3.62-.02 7.24-.06 10.86-.16 7.89-.21 15.85-.68 23.65-2.08 7.92-1.42 15.28-3.75 22.47-7.41a75.63 75.63 0 0 0 33.06-33.05c3.66-7.2 5.99-14.57 7.41-22.49 1.4-7.8 1.87-15.76 2.08-23.64.1-3.62.14-7.24.16-10.86.03-4.3.02-8.6.02-12.9V112.61z" fill="none" stroke="#0f3d29" stroke-opacity=".1" stroke-width="3"/>
+    <path d="M254.5 55c-.87.08-8.6 1.45-9.53 1.64l-107 21.59-.04.01c-2.79.59-4.98 1.58-6.67 3-2.04 1.71-3.17 4.13-3.6 6.95-.09.6-.24 1.82-.24 3.62v133.92c0 3.13-.25 6.17-2.37 8.76s-4.74 3.37-7.81 3.99l-6.99 1.41c-8.84 1.78-14.59 2.99-19.8 5.01-4.98 1.93-8.71 4.39-11.68 7.51-5.89 6.17-8.28 14.54-7.46 22.38.7 6.69 3.71 13.09 8.88 17.82 3.49 3.2 7.85 5.63 12.99 6.66 5.33 1.07 11.01.7 19.31-.98 4.42-.89 8.56-2.28 12.5-4.61 3.9-2.3 7.24-5.37 9.85-9.11 2.62-3.75 4.31-7.92 5.24-12.35.96-4.57 1.19-8.7 1.19-13.26V142.81c0-6.22 1.76-7.86 6.78-9.08 0 0 88.94-17.94 93.09-18.75 5.79-1.11 8.52.54 8.52 6.61v79.29c0 3.14-.03 6.32-2.17 8.92-2.12 2.59-4.74 3.37-7.81 3.99l-6.99 1.41c-8.84 1.78-14.59 2.99-19.8 5.01-4.98 1.93-8.71 4.39-11.68 7.51-5.89 6.17-8.49 14.54-7.67 22.38.7 6.69 3.92 13.09 9.09 17.82 3.49 3.2 7.85 5.56 12.99 6.6 5.33 1.07 11.01.69 19.31-.98 4.42-.89 8.56-2.22 12.5-4.55 3.9-2.3 7.24-5.37 9.85-9.11 2.62-3.75 4.31-7.92 5.24-12.35.96-4.57 1-8.7 1-13.26V64.46c.02-6.16-3.23-9.96-9.02-9.46" fill-rule="evenodd" clip-rule="evenodd" fill="url(#note)"/>
+  </svg>
+  <svg x="614" y="54" width="48.98" height="62" viewBox="69 53 198 249" fill="#07c160" fill-opacity="0.2">
+    <path d="M254.5 55c-.87.08-8.6 1.45-9.53 1.64l-107 21.59-.04.01c-2.79.59-4.98 1.58-6.67 3-2.04 1.71-3.17 4.13-3.6 6.95-.09.6-.24 1.82-.24 3.62v133.92c0 3.13-.25 6.17-2.37 8.76s-4.74 3.37-7.81 3.99l-6.99 1.41c-8.84 1.78-14.59 2.99-19.8 5.01-4.98 1.93-8.71 4.39-11.68 7.51-5.89 6.17-8.28 14.54-7.46 22.38.7 6.69 3.71 13.09 8.88 17.82 3.49 3.2 7.85 5.63 12.99 6.66 5.33 1.07 11.01.7 19.31-.98 4.42-.89 8.56-2.28 12.5-4.61 3.9-2.3 7.24-5.37 9.85-9.11 2.62-3.75 4.31-7.92 5.24-12.35.96-4.57 1.19-8.7 1.19-13.26V142.81c0-6.22 1.76-7.86 6.78-9.08 0 0 88.94-17.94 93.09-18.75 5.79-1.11 8.52.54 8.52 6.61v79.29c0 3.14-.03 6.32-2.17 8.92-2.12 2.59-4.74 3.37-7.81 3.99l-6.99 1.41c-8.84 1.78-14.59 2.99-19.8 5.01-4.98 1.93-8.71 4.39-11.68 7.51-5.89 6.17-8.49 14.54-7.67 22.38.7 6.69 3.92 13.09 9.09 17.82 3.49 3.2 7.85 5.56 12.99 6.6 5.33 1.07 11.01.69 19.31-.98 4.42-.89 8.56-2.22 12.5-4.55 3.9-2.3 7.24-5.37 9.85-9.11 2.62-3.75 4.31-7.92 5.24-12.35.96-4.57 1-8.7 1-13.26V64.46c.02-6.16-3.23-9.96-9.02-9.46" fill-rule="evenodd" clip-rule="evenodd"/>
+  </svg>
+  <rect x="343" y="38" width="34" height="3" rx="1.5" fill="#07c160" fill-opacity="0.85"/>
+  <text x="360" y="86" text-anchor="middle" font-family="Segoe UI,Helvetica Neue,Arial,sans-serif"
+        font-size="30" font-weight="600" fill="#f6f4ef" letter-spacing="0.2">Astrbot Plugin Music Assistant</text>
+  <text x="360" y="114" text-anchor="middle" font-family="Segoe UI,Helvetica Neue,Arial,sans-serif"
+        font-size="13" fill="#a8aebb" letter-spacing="1.6">多平台点歌 · 官方账号登录 · 无损音质 · 完整语音条</text>
+</svg>

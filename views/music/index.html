@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#f9f9fb" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Music Console</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+
+<body>
+  <div class="shell">
+    <aside id="sidebar" class="sidebar" aria-label="Console navigation">
+      <div class="brand">
+        <span class="brand-mark"><img src="./logo.png" alt="" width="30" height="30" /></span>
+        <span class="brand-copy"><strong>Music</strong><span data-text="console">控制台</span></span>
+        <button id="collapse" class="icon-btn collapse" type="button" data-icon="collapse"
+          aria-controls="sidebar"></button>
+      </div>
+      <nav id="nav" class="nav" aria-label="Sections">
+        <button class="nav-item" type="button" data-view="overview"><span data-icon="gauge"></span><span
+            data-text="navOverview">总览</span></button>
+        <button class="nav-item" type="button" data-view="sources"><span data-icon="server"></span><span
+            data-text="navSources">音源</span></button>
+        <button class="nav-item" type="button" data-view="activity"><span data-icon="pulse"></span><span
+            data-text="navActivity">运行记录</span></button>
+        <button class="nav-item" type="button" data-view="library"><span data-icon="library"></span><span
+            data-text="navLibrary">资源库</span></button>
+        <button class="nav-item" type="button" data-view="tools"><span data-icon="wrench"></span><span
+            data-text="navTools">维护</span></button>
+      </nav>
+      <div class="side-foot">
+        <span id="side-version" class="side-version">—</span>
+        <button id="theme" class="icon-btn" type="button" data-icon="spark" title="切换深浅色"></button>
+        <button id="about" class="link-btn" type="button" data-text="about">关于</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button id="menu" class="icon-btn mobile-menu" type="button" data-icon="menu" aria-controls="sidebar"></button>
+        <div class="titles">
+          <h1 id="page-title">总览</h1>
+          <p id="page-sub"></p>
+        </div>
+        <div class="top-actions">
+          <span id="live" class="live"><i></i><span data-text="live">已连接</span></span>
+          <label class="toggle"><input id="auto" type="checkbox" checked /><span data-text="autoRefresh">自动刷新</span></label>
+          <button id="refresh" class="btn" type="button"><span data-icon="refresh"></span><span
+              data-text="refresh">刷新</span></button>
+        </div>
+      </header>
+      <div id="view" class="view"></div>
+    </main>
+  </div>
+
+  <div id="audition" class="audition" hidden>
+    <div id="audition-art" class="audition-art"></div>
+    <div class="audition-main">
+      <div class="audition-copy">
+        <strong id="audition-title"></strong>
+        <span id="audition-artist"></span>
+      </div>
+      <div class="audition-progress">
+        <span id="audition-time">0:00</span>
+        <input id="audition-range" type="range" min="0" max="1000" value="0" step="1" aria-label="Progress" />
+        <span id="audition-total">0:00</span>
+      </div>
+    </div>
+    <button id="audition-toggle" class="icon-btn" type="button" data-icon="play"></button>
+    <button id="audition-close" class="icon-btn" type="button" data-icon="close"></button>
+  </div>
+
+  <div id="scrim" class="scrim" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <dialog id="dialog" class="dialog" aria-labelledby="dialog-title">
+    <form id="dialog-form" method="dialog">
+      <header class="dialog-header">
+        <h2 id="dialog-title"></h2>
+        <button id="dialog-close" class="icon-btn" type="button" data-icon="close"></button>
+      </header>
+      <div id="dialog-body" class="dialog-body"></div>
+      <footer id="dialog-footer" class="dialog-footer"></footer>
+    </form>
+  </dialog>
+
+  <audio id="audio" preload="metadata"></audio>
+  <script type="module" src="./app.js"></script>
+</body>
+
+</html>

@@ -4,6 +4,18 @@
     "hint": "默认用内置音源就能点歌，服务地址自动匹配；订阅与本地导入的音源在 WebUI 音源页管理。",
     "type": "object",
     "items": {
+      "enable": {
+        "description": "启用内置音源",
+        "type": "bool",
+        "invisible": true,
+        "default": true
+      },
+      "priority": {
+        "description": "优先级",
+        "type": "int",
+        "invisible": true,
+        "default": 1
+      },
       "builtin_source": {
         "description": "内置音源",
         "hint": "随插件附带的脚本，选一个即可用；填了订阅链接或导入了本地音源时优先用它们。",
@@ -624,6 +636,34 @@
               "标准（132K）"
             ],
             "default": "exhigh"
+          },
+          "search_order": {
+            "description": "搜索排序",
+            "hint": "B 站搜索接口的排序方式，综合排序最均衡。",
+            "type": "string",
+            "options": [
+              "totalrank",
+              "click",
+              "pubdate"
+            ],
+            "labels": [
+              "综合排序",
+              "最多播放",
+              "最新发布"
+            ],
+            "default": "totalrank"
+          },
+          "music_only": {
+            "description": "只搜索音乐区",
+            "hint": "开启后限定 B 站音乐区（tid=3）；关闭则搜索全站视频。",
+            "type": "bool",
+            "default": true
+          },
+          "compat_mp4": {
+            "description": "兼容模式（MP4 音轨）",
+            "hint": "部分设备无法播放 DASH 纯音频流时开启，改用 HTML5 MP4 流，流量更大但兼容性更好。",
+            "type": "bool",
+            "default": false
           },
           "priority": {
             "description": "优先级",

@@ -290,17 +290,13 @@
       "installing": "Installing…",
       "voiceInstallDone": "Installed",
       "voiceInstallFailed": "Install failed",
-      "quickSettings": "Quick Settings",
-      "settingsLiveHint": "Takes effect immediately after saving, no reload needed",
-      "saveSettings": "Save Settings",
-      "saving": "Saving…",
-      "settingsSaved": "Settings saved and applied",
       "fontTitle": "Render Font",
       "fontMissing": "Not found, card rendering falls back to system fonts",
       "fontSubset": "Common subset{v}, rare glyphs render blank",
       "fontFull": "Full glyph library{v}, full coverage",
       "downloadFull": "Download Full Font",
-      "downloading": "Downloading…"
+      "downloading": "Downloading…",
+      "configNotice": "Delivery, search, fallback and platform settings live in the AstrBot plugin config panel; reload sources here after saving."
     }
   }
 }

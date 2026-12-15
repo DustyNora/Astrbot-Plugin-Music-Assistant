@@ -135,7 +135,15 @@ def _plugin_config(platforms):
 
 def test_platforms_default_to_disabled_and_only_lx_is_enabled():
     cfg = _plugin_config(None)
-    assert cfg.players.platforms() == ["lx"]
+    assert cfg.players.enabled_platforms() == ["lx"]
+    assert cfg.players.platforms() == [
+        "lx",
+        "netease",
+        "qqmusic",
+        "kugou",
+        "kuwo",
+        "bilibili",
+    ]
     assert [item["__template_key"] for item in cfg.platforms] == [
         "netease",
         "qqmusic",
@@ -155,6 +163,7 @@ def test_enabled_platforms_join_players_and_duplicates_are_dropped():
             {"__template_key": "legacy", "enable": True, "priority": 6},
         ]
     )
-    assert cfg.players.platforms() == ["lx", "netease"]
+    assert cfg.players.enabled_platforms() == ["lx", "netease"]
+    assert cfg.players.platforms() == ["lx", "netease", "qqmusic"]
     assert cfg.players.lx.priority == 1
     assert cfg.players.netease.priority == 4

@@ -324,12 +324,15 @@ async def test_runtime_resolver_is_injected_into_lx_channel(tmp_path):
 
     async def fake_resolve(script: str, **kwargs):
         seen.update(kwargs)
-        return "https://cdn.example.com/song.mp3"
+        return {
+            "url": "https://cdn.example.com/song.mp3",
+            "headers": {"Referer": "https://music.example/"},
+        }
 
     async def playable(url: str):
         return True, ""
 
-    player._runtime.resolve = fake_resolve
+    player._runtime.resolve_ex = fake_resolve
     player.probe_audio_url = playable
     song = Song(
         id="qq-song",
@@ -345,6 +348,7 @@ async def test_runtime_resolver_is_injected_into_lx_channel(tmp_path):
 
     url = await player._resolve_audio_url(song, dict(song.source_params), "320k")
     assert url == "https://cdn.example.com/song.mp3"
+    assert player._download_headers(url)["Referer"] == "https://music.example/"
     assert seen["source"] == "tx"
     assert seen["quality"] == "320k"
     assert seen["music_info"]["songmid"] == "0039MnYb0qxYhV"
@@ -353,3 +357,141 @@ async def test_runtime_resolver_is_injected_into_lx_channel(tmp_path):
 
 async def async_noop_script(profile: dict) -> str:
     return "const lx = globalThis.lx;"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+async def test_runtime_supports_lx_buffer_crypto_and_script_info():
+    runner = LxRuntimeRunner()
+
+    async def request_handler(url: str, options: dict):
+        raise AssertionError("script did not need network")
+
+    script = r"""
+const lx = globalThis.lx;
+lx.on(lx.EVENT_NAMES.request, async () => {
+  const a = lx.utils.buffer.bufToString(lx.utils.buffer.from("测试abc", "utf-8"), "base64");
+  const b = Buffer.from("测试abc", "utf-8").toString("base64");
+  const hex = lx.utils.buffer.bufToString(Buffer.from([0x00, 0x7f, 0xff]), "hex");
+  const round = lx.utils.buffer.bufToString(lx.utils.buffer.from(a, "base64"), "utf-8");
+  const md5 = lx.utils.crypto.md5("abc");
+  const isBuf = Buffer.isBuffer(Buffer.from("x"));
+  const rawHasScript = lx.currentScriptInfo.rawScript.includes("const lx = globalThis.lx");
+  const enc = lx.utils.buffer.bufToString(
+    lx.utils.crypto.aesEncrypt("hello", "aes-128-ecb", "0123456789abcdef", ""),
+    "hex"
+  );
+  if (
+    a !== b || a !== "5rWL6K+VYWJj" || hex !== "007fff" || round !== "测试abc" ||
+    md5 !== "900150983cd24fb0d6963f7d28e17f72" || !isBuf || !rawHasScript || enc.length !== 32
+  ) {
+    throw new Error("assert failed: " + JSON.stringify({ a, b, hex, round, md5, isBuf, rawHasScript, enc }));
+  }
+  return {
+    url: "https://cdn.example.com/a.mp3",
+    headers: { Referer: "https://music.example/", Host: "evil.example", "X-Test": "1" },
+  };
+});
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { wy: { actions: ["musicUrl"], qualitys: ["128k"] } }
+});
+"""
+    result = await runner.resolve_ex(
+        script,
+        source="wy",
+        quality="128k",
+        music_info={},
+        request_handler=request_handler,
+        timeout=8,
+    )
+    assert result is not None
+    assert result["url"] == "https://cdn.example.com/a.mp3"
+    assert result["headers"] == {"Referer": "https://music.example/", "X-Test": "1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+async def test_runtime_supports_hls_result_and_timer_arguments():
+    runner = LxRuntimeRunner()
+
+    async def request_handler(url: str, options: dict):
+        raise AssertionError("script did not need network")
+
+    script = r"""
+const lx = globalThis.lx;
+lx.on(lx.EVENT_NAMES.request, () => new Promise((resolve) => {
+  setTimeout((prefix, suffix) => {
+    const timer = setInterval((mark) => {
+      clearInterval(timer);
+      resolve({ hlsPlaylistUrl: prefix + suffix + mark });
+    }, 4, ".m3u8");
+  }, 4, "https://cdn.example.com/", "live");
+}));
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { tx: { actions: ["musicUrl"], qualitys: ["320k"] } }
+});
+"""
+    result = await runner.resolve_ex(
+        script,
+        source="tx",
+        quality="320k",
+        music_info={},
+        request_handler=request_handler,
+        timeout=8,
+    )
+    assert result is not None
+    assert result["url"] == "https://cdn.example.com/live.m3u8"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+async def test_runtime_rate_limit_triggers_cooldown():
+    from core.lx_runtime import is_rate_limit_error
+
+    assert is_rate_limit_error("HTTP 429 Too Many Requests")
+    assert is_rate_limit_error("请求过于频繁，请 15 秒后再试")
+    assert not is_rate_limit_error("HTTP 503")
+
+    runner = LxRuntimeRunner()
+    calls: list[str] = []
+
+    async def request_handler(url: str, options: dict):
+        calls.append(url)
+        return {"statusCode": 429, "headers": {}, "body": "rate limited"}
+
+    script = r"""
+const lx = globalThis.lx;
+lx.on(lx.EVENT_NAMES.request, async () => {
+  const resp = await new Promise((resolve, reject) => {
+    lx.request("https://api.example.com/resolve", (error, response) => {
+      if (error) reject(error); else resolve(response);
+    });
+  });
+  if (resp.statusCode === 429) throw new Error("HTTP 429 Too Many Requests");
+  return "https://cdn.example.com/ok.mp3";
+});
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { wy: { actions: ["musicUrl"], qualitys: ["128k"] } }
+});
+"""
+    first = await runner.resolve_ex(
+        script,
+        source="wy",
+        quality="128k",
+        music_info={},
+        request_handler=request_handler,
+        timeout=8,
+    )
+    assert first is None
+    assert calls == ["https://api.example.com/resolve"]
+
+    second = await runner.resolve(
+        script,
+        source="wy",
+        quality="320k",
+        music_info={},
+        request_handler=request_handler,
+        timeout=8,
+    )
+    assert second is None
+    assert calls == ["https://api.example.com/resolve"]

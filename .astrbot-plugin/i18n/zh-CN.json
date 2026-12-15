@@ -290,17 +290,13 @@
       "installing": "安装中…",
       "voiceInstallDone": "安装完成",
       "voiceInstallFailed": "安装失败",
-      "quickSettings": "快捷设置",
-      "settingsLiveHint": "保存后立即生效，无需重载插件",
-      "saveSettings": "保存设置",
-      "saving": "保存中…",
-      "settingsSaved": "设置已保存，立即生效",
       "fontTitle": "渲染字体",
       "fontMissing": "未找到，卡片渲染将退回系统字体",
       "fontSubset": "常用字子集{v}，生僻字显示为空白",
       "fontFull": "完整字库{v}，生僻字全覆盖",
       "downloadFull": "下载完整字体",
-      "downloading": "下载中…"
+      "downloading": "下载中…",
+      "configNotice": "发送、点歌、换源与平台配置统一在 AstrBot 插件配置面板中维护；修改后回到这里点「重载音源」即可生效。"
     }
   }
 }

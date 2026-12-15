@@ -93,7 +93,6 @@ const state = {
   lxProbeMode: "current", // "current" = 检测当前音源；"auto" = 自动匹配全部音源
   voiceEnv: null, // /console/voice/env 的结果（ffmpeg / pilk 状态）
   voiceInstalling: "", // 正在安装的语音依赖（pilk / ffmpeg）
-  settings: { sections: [], loaded: false, saving: false, draft: null },
   library: {
     tab: "history",
     items: [],
@@ -276,14 +275,9 @@ async function loadOverview({ silent = false } = {}) {
   if (!silent && !state.data) render();
   try {
     state.data = await bridge.apiGet("console/overview", {});
-    if (state.settings.loaded && view.querySelector("[data-setting]")) {
-      // 保留未保存的设置编辑，避免自动刷新把它们冲掉
-      state.settings.draft = harvestSettingsDraft();
-    }
     markLive(true);
     render();
     loadVoiceEnv();
-    if (!state.settings.loaded) loadSettings({ silent: true });
   } catch (error) {
     markLive(false);
     if (!silent) toast(error?.message || t("loadError", "加载失败"), true);
@@ -317,17 +311,6 @@ async function loadVoiceEnv() {
   render();
 }
 
-async function loadSettings({ silent = false } = {}) {
-  try {
-    const result = await bridge.apiGet("console/settings", {});
-    state.settings.sections = result.sections || [];
-    state.settings.loaded = true;
-  } catch (error) {
-    if (!silent) toast(apiErrorText(error), true);
-  }
-  render();
-}
-
 async function installVoiceDependency(target) {
   if (state.voiceInstalling) return;
   state.voiceInstalling = target;
@@ -344,60 +327,6 @@ async function installVoiceDependency(target) {
   }
   state.voiceInstalling = "";
   await loadVoiceEnv();
-  render();
-}
-
-function harvestSettingsDraft() {
-  /**收集当前 DOM 里全部设置值（未保存的编辑也不会被自动刷新冲掉）。*/
-  const values = {};
-  for (const input of view.querySelectorAll("[data-setting]")) {
-    const [sectionKey, itemKey] = String(input.dataset.setting).split(".");
-    if (input.type === "checkbox") {
-      if (input.dataset.multi !== undefined) {
-        // 多选项：勾选的才计入
-        if (!input.checked) continue;
-        const bucket = (values[sectionKey] ||= {});
-        bucket[itemKey] = [...(bucket[itemKey] || []), input.value];
-      } else {
-        ((values[sectionKey] ||= {})[itemKey] = input.checked);
-      }
-    } else if (input.tagName === "SELECT") {
-      ((values[sectionKey] ||= {})[itemKey] = input.value);
-    } else if (input.type === "number") {
-      const parsed = Number.parseInt(input.value, 10);
-      if (Number.isNaN(parsed)) continue;
-      ((values[sectionKey] ||= {})[itemKey] = parsed);
-    } else if (input.type === "text") {
-      ((values[sectionKey] ||= {})[itemKey] = input.value.trim());
-    }
-  }
-  return values;
-}
-
-async function saveSettings() {
-  if (state.settings.saving) return;
-  const draft = harvestSettingsDraft();
-  // 多选项一个都没勾时也要显式提交，由后端给出人话提示
-  for (const section of state.settings.sections) {
-    for (const item of section.items) {
-      if (item.type !== "multi") continue;
-      const bucket = draft[section.key] || {};
-      if (bucket[item.key] === undefined) {
-        ((draft[section.key] ||= {})[item.key] = []);
-      }
-    }
-  }
-  state.settings.saving = true;
-  render();
-  try {
-    await bridge.apiPost("console/settings", { values: draft });
-    toast(t("settingsSaved", "设置已保存，立即生效"));
-    state.settings.draft = null;
-    await loadSettings({ silent: true });
-  } catch (error) {
-    toast(apiErrorText(error), true);
-  }
-  state.settings.saving = false;
   render();
 }
 
@@ -491,127 +420,6 @@ function voiceEnvPanel() {
         : t("downloadFull", "下载完整字体"),
     });
   return `<section class="panel">${head}<div class="panel-body"><div class="g-list">${rows}</div></div></section>`;
-}
-
-function settingsControl(section, item) {
-  const draft = state.settings.draft || {};
-  const value = draft[section.key]?.[item.key] ?? item.value;
-  const field = `data-setting="${esc(section.key)}.${esc(item.key)}"`;
-  const label = `<span class="setting-label">${esc(item.label || item.key)}</span>`;
-  if (item.type === "bool") {
-    return `<label class="setting-row"><span class="setting-main">${label}${
-      item.hint ? `<span class="setting-hint">${esc(item.hint)}</span>` : ""
-    }</span><input type="checkbox" class="switch" ${value ? "checked" : ""} ${field}></label>`;
-  }
-  if (item.type === "select") {
-    return `<label class="setting-row"><span class="setting-main">${label}${
-      item.hint ? `<span class="setting-hint">${esc(item.hint)}</span>` : ""
-    }</span><select class="select" ${field}>${item.options
-      .map(
-        (option) =>
-          `<option value="${esc(option)}"${
-            option === value ? " selected" : ""
-          }>${esc(SETTING_LABELS[option] || option)}</option>`,
-      )
-      .join("")}</select></label>`;
-  }
-  if (item.type === "int") {
-    return `<label class="setting-row"><span class="setting-main">${label}${
-      item.hint ? `<span class="setting-hint">${esc(item.hint)}</span>` : ""
-    }</span><input type="number" class="input setting-num" min="${esc(
-      item.min,
-    )}" max="${esc(item.max)}" value="${esc(value)}" ${field}></label>`;
-  }
-  if (item.type === "text") {
-    return `<label class="setting-row"><span class="setting-main">${label}${
-      item.hint ? `<span class="setting-hint">${esc(item.hint)}</span>` : ""
-    }</span><input type="text" class="input" placeholder="${esc(
-      item.placeholder || "",
-    )}" value="${esc(value ?? "")}" ${field}></label>`;
-  }
-  if (item.type === "multi" && item.ordered) {
-    const picked = Array.isArray(value) ? value : [];
-    // 启用项按当前保存顺序展示（序号即尝试顺序），未启用项灰显排在后面
-    const rows = [
-      ...picked.map((option) => ({ option, on: true })),
-      ...item.options
-        .filter((option) => !picked.includes(option))
-        .map((option) => ({ option, on: false })),
-    ];
-    const moveBtn = (row, dir, disabled) =>
-      row.on
-        ? `<button type="button" class="order-btn" data-action="setting-move" data-dir="${dir}" data-option="${esc(
-            row.option,
-          )}" data-section="${esc(section.key)}" data-item="${esc(
-            item.key,
-          )}"${disabled ? " disabled" : ""}>${dir === "up" ? "↑" : "↓"}</button>`
-        : "";
-    return `<div class="setting-row setting-multi"><span class="setting-main">${label}${
-      item.hint ? `<span class="setting-hint">${esc(item.hint)}</span>` : ""
-    }</span><div class="setting-order">${rows
-      .map((row, index) => {
-        const first = !rows.slice(0, index).some((r) => r.on);
-        const last = !rows.slice(index + 1).some((r) => r.on);
-        return `<label class="setting-order-row${row.on ? "" : " is-off"}"><input type="checkbox" data-multi value="${esc(
-          row.option,
-        )}"${row.on ? " checked" : ""} ${field}><span class="order-num">${
-          row.on ? picked.indexOf(row.option) + 1 : ""
-        }</span><span class="order-name">${esc(
-          SETTING_LABELS[row.option] || row.option,
-        )}</span><span class="order-btns">${moveBtn(row, "up", first)}${moveBtn(
-          row,
-          "down",
-          last,
-        )}</span></label>`;
-      })
-      .join("")}</div></div>`;
-  }
-  if (item.type === "multi") {
-    const picked = Array.isArray(value) ? value : [];
-    return `<div class="setting-row setting-multi"><span class="setting-main">${label}${
-      item.hint ? `<span class="setting-hint">${esc(item.hint)}</span>` : ""
-    }</span><div class="setting-checks">${item.options
-      .map(
-        (option) =>
-          `<label class="setting-check"><input type="checkbox" data-multi value="${esc(
-            option,
-          )}"${picked.includes(option) ? " checked" : ""} ${field}> ${esc(
-            SETTING_LABELS[option] || option,
-          )}</label>`,
-      )
-      .join("")}</div></div>`;
-  }
-  return "";
-}
-
-function settingsPanel() {
-  const settings = state.settings;
-  const head = `<div class="panel-head"><h2>${esc(
-    t("quickSettings", "快捷设置"),
-  )}</h2><span class="hint">${esc(
-    t("settingsLiveHint", "保存后立即生效，无需重载插件"),
-  )}</span></div>`;
-  if (!settings.loaded || !settings.sections.length) {
-    return `<section class="panel col-2">${head}<div class="panel-body">${esc(
-      t("loading", "加载中…"),
-    )}</div></section>`;
-  }
-  const body = settings.sections
-    .map(
-      (section) => `<div class="settings-section">
-        <h3>${esc(section.title)}</h3>
-        ${section.items.map((item) => settingsControl(section, item)).join("")}
-      </div>`,
-    )
-    .join("");
-  return `<section class="panel col-2">${head}
-    <div class="panel-body">${body}</div>
-    <div class="panel-foot toolbar">
-      <button class="btn" type="button" data-action="settings-save"${
-        settings.saving ? " disabled" : ""
-      }>${esc(settings.saving ? t("saving", "保存中…") : t("saveSettings", "保存设置"))}</button>
-    </div>
-  </section>`;
 }
 
 async function loadLibrary() {
@@ -795,7 +603,11 @@ function viewOverview() {
         <div class="g-main">
           <div class="g-title"><span class="t-text">${esc(
             source.display_name,
-          )}</span><span class="g-rank">P${source.priority}</span></div>
+          )}</span><span class="g-rank">P${source.priority}</span>${
+            source.enabled === false
+              ? `<span class="pill">${esc(t("sourceDisabled", "已停用"))}</span>`
+              : ""
+          }</div>
           <div class="g-sub"><span class="login ${login.cls}">${esc(
             login.label,
           )}</span><i>·</i>${qualityText(source)}</div>
@@ -859,6 +671,16 @@ function viewOverview() {
       )}</small></dl>
     </section>
 
+    <div class="notice-bar">
+      <span class="notice-icon" data-icon="info"></span>
+      <span>${esc(
+        t(
+          "configNotice",
+          "发送、点歌、换源与平台配置统一在 AstrBot 插件配置面板中维护；修改后回到这里点「重载音源」即可生效。",
+        ),
+      )}</span>
+    </div>
+
     <div class="grid">
       <section class="panel col-2">
         <div class="panel-head"><h2>${esc(t("activityChart", "近 7 天播放"))}</h2><span class="hint">${esc(
@@ -887,9 +709,6 @@ function viewOverview() {
         </div>
       </section>
 
-      ${voiceEnvPanel()}
-      ${settingsPanel()}
-
       <section class="panel col-2">
         <div class="panel-head"><h2>${esc(t("sourceState", "音源状态"))}</h2><span class="hint">${esc(
           t("sourceOrderHint", "按优先级尝试，请求数来自本次启动"),
@@ -903,6 +722,8 @@ function viewOverview() {
         }</div>
       </section>
 
+      ${voiceEnvPanel()}
+
       <section class="panel">
         <div class="panel-head"><h2>${esc(t("sourceTraffic", "音源流量"))}</h2></div>
         <div class="panel-body">${
@@ -915,7 +736,7 @@ function viewOverview() {
         }</div>
       </section>
 
-      <section class="panel col-3">
+      <section class="panel col-2">
         <div class="panel-head"><h2>${esc(t("recentRequests", "最近请求"))}</h2><span class="spacer"></span><button class="btn btn-quiet" type="button" data-action="goto-activity">${esc(
           t("viewAll", "查看全部"),
         )}</button></div>
@@ -960,28 +781,6 @@ const LX_PLATFORM_LABEL = {
 };
 const LX_PLATFORM_ORDER = ["wy", "tx", "kg", "kw", "mg", "qs"];
 const LX_QUALITY_ORDER = ["flac24bit", "flac", "320k", "128k"];
-
-// 快捷设置里的选项文案
-const SETTING_LABELS = {
-  ark_card: "签名卡片",
-  native_card: "原生卡片",
-  record_local: "语音条·本地转码",
-  record_link: "语音条·链接",
-  file_local: "文件·本地",
-  file_link: "文件·链接",
-  text: "文本链接",
-  auto: "自动",
-  mp3: "MP3",
-  amr: "AMR",
-  off: "不发语音条",
-  file: "文件",
-  base64: "Base64",
-  button: "按钮",
-  image: "候选图",
-  single: "直接发送",
-  quality_first: "同脚本先降级",
-  script_first: "跨脚本保高音质",
-};
 
 function lxProbeBestQuality(detail) {
   return LX_QUALITY_ORDER.find((quality) => detail?.qualities?.[quality]?.ok) || "";
@@ -2314,20 +2113,6 @@ async function onViewClick(event) {
   if (!target) return;
   const { action } = target.dataset;
   switch (action) {
-    case "setting-move": {
-      // 调整有序多选项的优先级：收割草稿 -> 交换 -> 写回 -> 重渲染
-      const dir = target.dataset.dir;
-      state.settings.draft = harvestSettingsDraft();
-      const bucket = state.settings.draft[target.dataset.section] || {};
-      const list = [...(bucket[target.dataset.item] || [])];
-      const index = list.indexOf(target.dataset.option);
-      const swap = dir === "up" ? index - 1 : index + 1;
-      if (index < 0 || swap < 0 || swap >= list.length) break;
-      [list[index], list[swap]] = [list[swap], list[index]];
-      bucket[target.dataset.item] = list;
-      render();
-      break;
-    }
     case "test-source":
       openTest(target.dataset.source);
       break;
@@ -2365,9 +2150,6 @@ async function onViewClick(event) {
       break;
     case "voice-install":
       await installVoiceDependency(target.dataset.target);
-      break;
-    case "settings-save":
-      await saveSettings();
       break;
     case "vacuum":
       await vacuum();

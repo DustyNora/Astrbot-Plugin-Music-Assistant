@@ -150,6 +150,7 @@ CHANNEL_SUPPORT: dict[str, dict[str, tuple[str, ...]]] = {
         "tx": ("128k", "320k", "flac", "flac24bit"),
         "kg": ("128k", "320k", "flac", "flac24bit"),
         "kw": ("128k", "320k", "flac", "flac24bit"),
+        "qs": ("128k", "320k", "flac"),
         "mg": ("128k", "320k", "flac", "flac24bit"),
     },
     # toside 不在表内：支持范围跟随音源自身声明

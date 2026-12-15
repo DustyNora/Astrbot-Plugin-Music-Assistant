@@ -6,9 +6,9 @@
  * configured HTTP client. The script itself receives only a vm context API.
  */
 
-const fs = require("fs");
 const vm = require("vm");
 const readline = require("readline");
+const crypto = require("crypto");
 
 let nextRequestId = 1;
 let nextTimerId = 1;
@@ -20,7 +20,16 @@ const timers = new Map();
 let outputChain = Promise.resolve();
 
 function writeMessage(value) {
-  const line = JSON.stringify(value) + "\n";
+  let line;
+  try {
+    line = JSON.stringify(value) + "\n";
+  } catch (error) {
+    line = JSON.stringify({
+      type: "result",
+      ok: false,
+      error: "bridge result is not serializable",
+    }) + "\n";
+  }
   if (Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES) {
     return Promise.reject(new Error("bridge message too large"));
   }
@@ -70,6 +79,58 @@ function clearTimer(id) {
   if (!entry) return;
   timers.delete(Number(id));
   clearTimeout(entry.handle);
+}
+
+function toHostBuffer(value) {
+  if (typeof value === "string") return Buffer.from(value, "utf8");
+  if (Array.isArray(value)) return Buffer.from(value.map((item) => Number(item) & 0xff));
+  if (ArrayBuffer.isView(value)) {
+    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  }
+  if (value instanceof ArrayBuffer) return Buffer.from(new Uint8Array(value));
+  if (value == null) return Buffer.alloc(0);
+  return Buffer.from(String(value), "utf8");
+}
+
+function hostMd5(value) {
+  return crypto.createHash("md5").update(toHostBuffer(value)).digest("hex");
+}
+
+function hostSha256(value) {
+  return crypto.createHash("sha256").update(toHostBuffer(value)).digest("hex");
+}
+
+function hostAesEncrypt(data, modeRaw, keyRaw, ivRaw) {
+  let mode = String(modeRaw || "").trim().toLowerCase().replace(/_/g, "-");
+  const keyBuf = toHostBuffer(keyRaw);
+  let algorithm = mode;
+  if (!/^aes-\d+-/.test(algorithm)) {
+    const bits = keyBuf.length * 8;
+    const short = mode.replace(/^aes-?/, "") || "ecb";
+    algorithm = "aes-" + bits + "-" + short;
+  }
+  let ivBuf = null;
+  if (!algorithm.endsWith("-ecb")) {
+    if (ivRaw === "" || ivRaw == null) {
+      ivBuf = Buffer.alloc(algorithm.includes("gcm") ? 12 : 16);
+    } else {
+      ivBuf = toHostBuffer(ivRaw);
+    }
+  }
+  const cipher = algorithm.includes("gcm")
+    ? crypto.createCipheriv(algorithm, keyBuf, ivBuf, { authTagLength: 16 })
+    : crypto.createCipheriv(algorithm, keyBuf, ivBuf);
+  const output = Buffer.concat([cipher.update(toHostBuffer(data)), cipher.final()]);
+  return Array.from(output);
+}
+
+function hostRsaEncrypt(data, keyRaw) {
+  const key = typeof keyRaw === "string" ? keyRaw : toHostBuffer(keyRaw).toString("utf8");
+  const output = crypto.publicEncrypt(
+    { key, padding: crypto.constants.RSA_PKCS1_PADDING },
+    toHostBuffer(data)
+  );
+  return Array.from(output);
 }
 
 function receiveRpcResponse(message) {
@@ -132,6 +193,11 @@ const BOOTSTRAP = `(() => {
   const bridgeLog = globalThis.__bridgeLog;
   const bridgeSetTimer = globalThis.__bridgeSetTimer;
   const bridgeClearTimer = globalThis.__bridgeClearTimer;
+  const hostMd5 = globalThis.__hostMd5;
+  const hostSha256 = globalThis.__hostSha256;
+  const hostAesEncrypt = globalThis.__hostAesEncrypt;
+  const hostRsaEncrypt = globalThis.__hostRsaEncrypt;
+  const scriptText = typeof globalThis.__bridgeScriptText === "string" ? globalThis.__bridgeScriptText : "";
   delete globalThis.__bridgeRequest;
   delete globalThis.__bridgeCancel;
   delete globalThis.__bridgeRegister;
@@ -139,6 +205,358 @@ const BOOTSTRAP = `(() => {
   delete globalThis.__bridgeLog;
   delete globalThis.__bridgeSetTimer;
   delete globalThis.__bridgeClearTimer;
+  delete globalThis.__hostMd5;
+  delete globalThis.__hostSha256;
+  delete globalThis.__hostAesEncrypt;
+  delete globalThis.__hostRsaEncrypt;
+  delete globalThis.__bridgeScriptText;
+
+  const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+  function utf8Encode(text) {
+    const str = String(text);
+    const bytes = [];
+    for (let i = 0; i < str.length; i += 1) {
+      let code = str.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+          i += 1;
+        }
+      }
+      if (code < 0x80) {
+        bytes.push(code);
+      } else if (code < 0x800) {
+        bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
+      } else if (code < 0x10000) {
+        bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+      } else {
+        bytes.push(
+          0xf0 | (code >> 18),
+          0x80 | ((code >> 12) & 63),
+          0x80 | ((code >> 6) & 63),
+          0x80 | (code & 63)
+        );
+      }
+    }
+    return bytes;
+  }
+
+  function utf8Decode(bytes) {
+    let output = "";
+    let i = 0;
+    while (i < bytes.length) {
+      const first = bytes[i++];
+      if (first < 0x80) {
+        output += String.fromCharCode(first);
+        continue;
+      }
+      let code = 0xfffd;
+      let extra = 0;
+      if ((first & 0xe0) === 0xc0) {
+        code = first & 0x1f;
+        extra = 1;
+      } else if ((first & 0xf0) === 0xe0) {
+        code = first & 0x0f;
+        extra = 2;
+      } else if ((first & 0xf8) === 0xf0) {
+        code = first & 0x07;
+        extra = 3;
+      } else {
+        output += "\\ufffd";
+        continue;
+      }
+      if (i + extra > bytes.length) {
+        output += "\\ufffd";
+        break;
+      }
+      let valid = true;
+      for (let j = 0; j < extra; j += 1) {
+        const next = bytes[i + j];
+        if ((next & 0xc0) !== 0x80) {
+          valid = false;
+          break;
+        }
+        code = (code << 6) | (next & 0x3f);
+      }
+      if (!valid) {
+        output += "\\ufffd";
+        continue;
+      }
+      i += extra;
+      if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) code = 0xfffd;
+      if (code > 0xffff) {
+        code -= 0x10000;
+        output += String.fromCharCode(0xd800 + (code >> 10), 0xdc00 + (code & 0x3ff));
+      } else {
+        output += String.fromCharCode(code);
+      }
+    }
+    return output;
+  }
+
+  function bytesToBase64(bytes) {
+    let output = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+      const b0 = bytes[i];
+      const has1 = i + 1 < bytes.length;
+      const has2 = i + 2 < bytes.length;
+      const b1 = has1 ? bytes[i + 1] : 0;
+      const b2 = has2 ? bytes[i + 2] : 0;
+      output += B64_CHARS.charAt(b0 >> 2);
+      output += B64_CHARS.charAt(((b0 & 3) << 4) | (b1 >> 4));
+      output += has1 ? B64_CHARS.charAt(((b1 & 15) << 2) | (b2 >> 6)) : "=";
+      output += has2 ? B64_CHARS.charAt(b2 & 63) : "=";
+    }
+    return output;
+  }
+
+  function base64ToBytes(text) {
+    const clean = String(text || "").replace(/[\\s\\r\\n]+/g, "");
+    const output = [];
+    let buffer = 0;
+    let bits = 0;
+    for (let i = 0; i < clean.length; i += 1) {
+      const code = clean.charCodeAt(i);
+      let value = -1;
+      if (code >= 65 && code <= 90) value = code - 65;
+      else if (code >= 97 && code <= 122) value = code - 71;
+      else if (code >= 48 && code <= 57) value = code + 4;
+      else if (code === 43 || code === 45) value = 62;
+      else if (code === 47 || code === 95) value = 63;
+      else continue;
+      buffer = (buffer << 6) | value;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        output.push((buffer >> bits) & 255);
+      }
+    }
+    return output;
+  }
+
+  function bytesToHex(bytes) {
+    let output = "";
+    for (let i = 0; i < bytes.length; i += 1) {
+      output += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+    }
+    return output;
+  }
+
+  function hexToBytes(text) {
+    const clean = String(text || "").replace(/[\\s\\r\\n]+/g, "").replace(/^0x/i, "");
+    const output = [];
+    for (let i = 0; i + 1 < clean.length; i += 2) {
+      const value = parseInt(clean.slice(i, i + 2), 16);
+      if (Number.isNaN(value)) throw new TypeError("Invalid hex string");
+      output.push(value & 255);
+    }
+    return output;
+  }
+
+  function latin1Encode(text) {
+    const str = String(text);
+    const bytes = [];
+    for (let i = 0; i < str.length; i += 1) bytes.push(str.charCodeAt(i) & 255);
+    return bytes;
+  }
+
+  function latin1Decode(bytes) {
+    let output = "";
+    const chunk = 4096;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      output += String.fromCharCode.apply(null, Array.prototype.slice.call(bytes, i, i + chunk));
+    }
+    return output;
+  }
+
+  function utf16leEncode(text) {
+    const str = String(text);
+    const bytes = [];
+    for (let i = 0; i < str.length; i += 1) {
+      const code = str.charCodeAt(i);
+      bytes.push(code & 255, code >> 8);
+    }
+    return bytes;
+  }
+
+  function utf16leDecode(bytes) {
+    let output = "";
+    for (let i = 0; i + 1 < bytes.length; i += 2) {
+      output += String.fromCharCode(bytes[i] | (bytes[i + 1] << 8));
+    }
+    return output;
+  }
+
+  function normalizeEncoding(encoding) {
+    const raw = String(encoding || "utf8").toLowerCase().replace(/[-_]/g, "");
+    if (raw === "" || raw === "utf8" || raw === "utf") return "utf8";
+    if (raw === "base64" || raw === "base64url") return "base64";
+    if (raw === "hex") return "hex";
+    if (raw === "latin1" || raw === "binary" || raw === "ascii") return "latin1";
+    if (raw === "ucs2" || raw === "utf16le" || raw === "utf16") return "utf16le";
+    return "utf8";
+  }
+
+  function toByteArray(value) {
+    if (value == null) return [];
+    if (Array.isArray(value)) return value.map((item) => Number(item) & 255);
+    if (typeof ArrayBuffer !== "undefined" && value instanceof ArrayBuffer) {
+      return Array.prototype.slice.call(new Uint8Array(value));
+    }
+    if (typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView && ArrayBuffer.isView(value)) {
+      return Array.prototype.slice.call(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+    }
+    if (typeof value === "object" && value.type === "Buffer" && Array.isArray(value.data)) {
+      return value.data.map((item) => Number(item) & 255);
+    }
+    if (typeof value === "string") return utf8Encode(value);
+    return Array.prototype.slice.call(value).map((item) => Number(item) & 255);
+  }
+
+  function encodeString(text, encoding) {
+    const enc = normalizeEncoding(encoding);
+    if (enc === "base64") return base64ToBytes(text);
+    if (enc === "hex") return hexToBytes(text);
+    if (enc === "latin1") return latin1Encode(text);
+    if (enc === "utf16le") return utf16leEncode(text);
+    return utf8Encode(text);
+  }
+
+  function decodeBytes(bytes, encoding) {
+    const enc = normalizeEncoding(encoding);
+    if (enc === "base64") return bytesToBase64(bytes);
+    if (enc === "hex") return bytesToHex(bytes);
+    if (enc === "latin1") return latin1Decode(bytes);
+    if (enc === "utf16le") return utf16leDecode(bytes);
+    return utf8Decode(bytes);
+  }
+
+  function makeBuffer(bytes) {
+    const list = toByteArray(bytes);
+    const out = new Uint8Array(list.length);
+    for (let i = 0; i < list.length; i += 1) out[i] = list[i] & 255;
+    Object.setPrototypeOf(out, BufferCtor.prototype);
+    return out;
+  }
+
+  class BufferCtor extends Uint8Array {}
+
+  BufferCtor.from = function (value, encoding) {
+    if (typeof value === "string") return makeBuffer(encodeString(value, encoding));
+    return makeBuffer(value);
+  };
+  BufferCtor.of = function () {
+    return makeBuffer(Array.prototype.slice.call(arguments));
+  };
+  BufferCtor.alloc = function (size, fill, encoding) {
+    const length = Math.max(0, Number(size) || 0);
+    const out = makeBuffer(new Uint8Array(length));
+    if (fill !== undefined && length > 0) {
+      const pattern = typeof fill === "number"
+        ? [fill & 255]
+        : encodeString(String(fill), encoding);
+      if (pattern.length) {
+        for (let i = 0; i < length; i += 1) out[i] = pattern[i % pattern.length];
+      }
+    }
+    return out;
+  };
+  BufferCtor.allocUnsafe = function (size) {
+    return makeBuffer(new Uint8Array(Math.max(0, Number(size) || 0)));
+  };
+  BufferCtor.isBuffer = function (value) {
+    return value instanceof BufferCtor || Boolean(
+      value && typeof value === "object" && value.constructor &&
+      value.constructor.name === "Buffer" && typeof value.length === "number"
+    );
+  };
+  BufferCtor.isEncoding = function (encoding) {
+    return ["utf8", "utf-8", "utf", "base64", "hex", "latin1", "binary", "ascii", "ucs2", "utf16le"].indexOf(
+      String(encoding || "").toLowerCase()
+    ) >= 0;
+  };
+  BufferCtor.byteLength = function (value, encoding) {
+    if (typeof value !== "string") return toByteArray(value).length;
+    return encodeString(value, encoding).length;
+  };
+  BufferCtor.concat = function (list, totalLength) {
+    const chunks = (Array.isArray(list) ? list : []).map((item) => toByteArray(item));
+    const length = totalLength === undefined
+      ? chunks.reduce((sum, item) => sum + item.length, 0)
+      : Math.max(0, Number(totalLength) || 0);
+    const out = makeBuffer(new Uint8Array(length));
+    let offset = 0;
+    for (const chunk of chunks) {
+      for (let i = 0; i < chunk.length && offset < length; i += 1) out[offset++] = chunk[i] & 255;
+    }
+    return out;
+  };
+  BufferCtor.prototype.toString = function (encoding, start, end) {
+    const from = start === undefined ? 0 : Math.max(0, Math.min(this.length, Number(start) || 0));
+    const to = end === undefined ? this.length : Math.max(from, Math.min(this.length, Number(end) || 0));
+    const slice = Array.prototype.slice.call(this, from, to);
+    return decodeBytes(slice, encoding);
+  };
+  BufferCtor.prototype.equals = function (other) {
+    const a = toByteArray(this);
+    const b = toByteArray(other);
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+    return true;
+  };
+  BufferCtor.prototype.write = function (text, offset, length, encoding) {
+    let start = 0;
+    let max = this.length;
+    let enc = encoding;
+    if (typeof offset === "string") {
+      enc = offset;
+    } else if (offset !== undefined) {
+      start = Math.max(0, Math.min(this.length, Number(offset) || 0));
+      if (typeof length === "string") {
+        enc = length;
+      } else if (length !== undefined) {
+        max = Math.max(0, Math.min(this.length, start + (Number(length) || 0)));
+      }
+    }
+    const bytes = encodeString(String(text), enc);
+    let written = 0;
+    for (let i = 0; i < bytes.length && start + i < max; i += 1) {
+      this[start + i] = bytes[i] & 255;
+      written += 1;
+    }
+    return written;
+  };
+  globalThis.Buffer = BufferCtor;
+
+  function toHostValue(value) {
+    if (typeof value === "string") return value;
+    return Array.prototype.slice.call(toByteArray(value));
+  }
+
+  function hostMd5Safe(value) {
+    return String(hostMd5(toHostValue(value)));
+  }
+  function hostSha256Safe(value) {
+    return String(hostSha256(toHostValue(value)));
+  }
+  function hostAesEncryptSafe(value, mode, key, iv) {
+    const result = hostAesEncrypt(
+      toHostValue(value),
+      String(mode || ""),
+      typeof key === "string" ? key : Array.prototype.slice.call(toByteArray(key)),
+      iv == null ? "" : (typeof iv === "string" ? iv : Array.prototype.slice.call(toByteArray(iv)))
+    );
+    return makeBuffer(Array.isArray(result) ? result : []);
+  }
+  function hostRsaEncryptSafe(value, key) {
+    const result = hostRsaEncrypt(
+      toHostValue(value),
+      typeof key === "string" ? key : Array.prototype.slice.call(toByteArray(key))
+    );
+    return makeBuffer(Array.isArray(result) ? result : []);
+  }
 
   const events = { request: "request", inited: "inited" };
   function lxRequest(url, options, callback) {
@@ -152,12 +570,11 @@ const BOOTSTRAP = `(() => {
       let response = {};
       try { response = JSON.parse(responseJson || "{}"); } catch (_) {}
       if (response && typeof response === "object") {
-        if (response.raw === undefined) {
-          try { response.raw = typeof response.body === "string" ? response.body : JSON.stringify(response.body || ""); } catch (_) {}
-        }
-        if (response.bodyText === undefined) {
-          try { response.bodyText = typeof response.body === "string" ? response.body : JSON.stringify(response.body || ""); } catch (_) {}
-        }
+        const bodyText = typeof response.body === "string"
+          ? response.body
+          : (response.body == null ? "" : JSON.stringify(response.body));
+        if (response.raw === undefined) response.raw = bodyText;
+        if (response.bodyText === undefined) response.bodyText = bodyText;
       }
       cb(error ? new Error(String(error)) : null, response, response.body);
     });
@@ -168,7 +585,8 @@ const BOOTSTRAP = `(() => {
     try { payloadJson = JSON.stringify(payload == null ? {} : payload); } catch (_) {}
     bridgeSend(String(name), payloadJson);
   }
-  function safeConsole(...args) {
+  function safeConsole() {
+    const args = Array.prototype.slice.call(arguments);
     let text;
     try {
       text = args.map((value) => typeof value === "string" ? value : JSON.stringify(value)).join(" ");
@@ -178,6 +596,15 @@ const BOOTSTRAP = `(() => {
     bridgeLog(String(text));
   }
 
+  const lxBufferUtils = {
+    from(value, encoding) { return BufferCtor.from(value, encoding); },
+    bufToString(value, encoding) {
+      if (typeof value === "string") return BufferCtor.from(value, "utf8").toString(encoding);
+      if (value == null) return "";
+      return makeBuffer(value).toString(encoding);
+    },
+  };
+
   globalThis.lx = {
     EVENT_NAMES: events,
     request: lxRequest,
@@ -185,73 +612,76 @@ const BOOTSTRAP = `(() => {
       if (typeof handler === "function") bridgeRegister(String(name), handler);
     },
     send,
-    currentScriptInfo: {},
+    env: "desktop",
+    version: "2.0.0",
+    currentScriptInfo: {
+      rawScript: scriptText,
+      name: "",
+      version: "",
+      author: "",
+      homepage: "",
+      description: "",
+    },
     utils: {
-      buffer: {
-        from(value) { return String(value); },
-        bufToString(value, encoding) {
-          const text = String(value);
-          if (String(encoding || "").toLowerCase() === "base64") {
-            return globalThis.btoa(unescape(encodeURIComponent(text)));
-          }
-          return text;
-        }
-      }
-    }
+      buffer: lxBufferUtils,
+      crypto: {
+        md5: hostMd5Safe,
+        sha256: hostSha256Safe,
+        aesEncrypt: hostAesEncryptSafe,
+        rsaEncrypt: hostRsaEncryptSafe,
+      },
+    },
   };
   globalThis.console = Object.freeze({
     log: safeConsole,
     info: safeConsole,
     warn: safeConsole,
     error: safeConsole,
-    debug: safeConsole
+    debug: safeConsole,
   });
-  globalThis.setTimeout = function (fn, delay) { return bridgeSetTimer(fn, delay, false); };
-  globalThis.setInterval = function (fn, delay) { return bridgeSetTimer(fn, delay, true); };
+  globalThis.setTimeout = function (fn, delay) {
+    const args = Array.prototype.slice.call(arguments, 2);
+    const callback = typeof fn === "function"
+      ? function () { fn.apply(null, args); }
+      : function () {};
+    return bridgeSetTimer(callback, delay, false);
+  };
+  globalThis.setInterval = function (fn, delay) {
+    const args = Array.prototype.slice.call(arguments, 2);
+    const callback = typeof fn === "function"
+      ? function () { fn.apply(null, args); }
+      : function () {};
+    return bridgeSetTimer(callback, delay, true);
+  };
   globalThis.clearTimeout = function (id) { bridgeClearTimer(id); };
   globalThis.clearInterval = function (id) { bridgeClearTimer(id); };
   globalThis.btoa = function (input) {
-    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
-    let output = "";
-    for (let i = 0; i < input.length;) {
-      const a = input.charCodeAt(i++);
-      const b = i < input.length ? input.charCodeAt(i++) : NaN;
-      const c = i < input.length ? input.charCodeAt(i++) : NaN;
-      const e1 = a >> 2;
-      const e2 = ((a & 3) << 4) | (b >> 4);
-      const e3 = Number.isNaN(b) ? 64 : (((b & 15) << 2) | (c >> 6));
-      const e4 = Number.isNaN(c) ? 64 : (c & 63);
-      output += chars.charAt(e1) + chars.charAt(e2) + chars.charAt(e3) + chars.charAt(e4);
-    }
-    return output;
+    return bytesToBase64(latin1Encode(String(input)));
   };
   globalThis.atob = function (input) {
-    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
-    let output = "";
-    const text = String(input).replace(/[^A-Za-z0-9+/=]/g, "");
-    for (let i = 0; i < text.length;) {
-      const e1 = chars.indexOf(text.charAt(i++));
-      const e2 = chars.indexOf(text.charAt(i++));
-      const e3 = chars.indexOf(text.charAt(i++));
-      const e4 = chars.indexOf(text.charAt(i++));
-      const a = (e1 << 2) | (e2 >> 4);
-      const b = ((e2 & 15) << 4) | (e3 >> 2);
-      const c = ((e3 & 3) << 6) | e4;
-      output += String.fromCharCode(a);
-      if (e3 !== 64 && e3 !== -1) output += String.fromCharCode(b);
-      if (e4 !== 64 && e4 !== -1) output += String.fromCharCode(c);
-    }
-    return output;
+    return latin1Decode(base64ToBytes(String(input)));
   };
   globalThis.__bridgeLog = safeConsole;
   globalThis.__bridgeCaptureInit = globalThis.__lxCaptureInit;
 })();`;
+
+function firstLineError(error) {
+  const text = error && error.message ? String(error.message) : String(error || "");
+  return text.split(/\r?\n/)[0].slice(0, 500) || "unknown LX runtime error";
+}
+
+function isRateLimitText(text) {
+  return /(?:\[HTTP\s*429\]|\bHTTP\s*429\b|\bstatus(?:Code)?\s*[:=]\s*429\b|\bcode\s*[:=]\s*429\b|\b429\b|too\s+many\s+requests|rate[\s-]*limit|请求过于频繁|请求太频繁|访问过于频繁|操作过于频繁|频率限制|触发频控|频控|限流)/i.test(
+    String(text || "")
+  );
+}
 
 async function main() {
   const initialLine = await makeInputReader();
   const request = JSON.parse(initialLine);
   if (!request || typeof request.script !== "string") throw new Error("missing LX script");
 
+  const rawScript = request.script.replace(/^\uFEFF/, "");
   let context;
   let initJson = "{}";
   const handlers = new Map();
@@ -298,12 +728,17 @@ async function main() {
     __bridgeLog: hostLog,
     __bridgeSetTimer: hostSetTimer,
     __bridgeClearTimer: hostClearTimer,
+    __hostMd5: hostMd5,
+    __hostSha256: hostSha256,
+    __hostAesEncrypt: hostAesEncrypt,
+    __hostRsaEncrypt: hostRsaEncrypt,
+    __bridgeScriptText: rawScript,
   }, {
     codeGeneration: { strings: false, wasm: false },
   });
   vm.runInContext(BOOTSTRAP, context, { timeout: 1000 });
 
-  const script = request.script.replace(/^\uFEFF/, "");
+  const script = rawScript;
   vm.runInContext(script, context, {
     filename: "lx-source.js",
     displayErrors: true,
@@ -329,10 +764,10 @@ async function main() {
     result = serialized ? JSON.parse(serialized) : null;
   } catch (_) {}
 
-  let url = null;
+  const RESULT_URL_KEYS = ["url", "musicUrl", "playUrl", "play_url", "hlsPlaylistUrl", "m3u8", "src", "data"];
   const findUrl = (value, depth = 0) => {
     if (depth > 5 || value == null) return null;
-    if (typeof value === "string") return /^https?:\/\//i.test(value) ? value : null;
+    if (typeof value === "string") return /^https?:\/\//i.test(value.trim()) ? value.trim() : null;
     if (Array.isArray(value)) {
       for (const item of value) {
         const found = findUrl(item, depth + 1);
@@ -341,24 +776,63 @@ async function main() {
       return null;
     }
     if (typeof value === "object") {
-      for (const key of ["url", "musicUrl", "playUrl", "play_url", "src", "data"]) {
+      for (const key of RESULT_URL_KEYS) {
         const found = findUrl(value[key], depth + 1);
         if (found) return found;
       }
     }
     return null;
   };
-  url = findUrl(result);
-  if (!url) throw new Error("LX source returned no playable URL");
-  await writeMessage({ type: "result", ok: true, url, init });
+  const findHeaders = (value, depth = 0) => {
+    if (depth > 4 || value == null || typeof value !== "object") return null;
+    if (Array.isArray(value)) return null;
+    for (const key of ["headers", "header", "extraHeaders"]) {
+      const candidate = value[key];
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        return candidate;
+      }
+    }
+    for (const key of RESULT_URL_KEYS) {
+      if (key === "url" || key === "src") continue;
+      const found = findHeaders(value[key], depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  const url = findUrl(result);
+  if (!url) {
+    let detail = "";
+    if (result && typeof result === "object") {
+      const message = result.error || result.message || result.msg || "";
+      if (typeof message === "string") detail = message;
+    }
+    const errorText = detail || "LX source returned no playable URL";
+    await writeMessage({
+      type: "result",
+      ok: false,
+      error: errorText,
+      rateLimited: isRateLimitText(errorText),
+    });
+    return;
+  }
+  let headers = {};
+  try {
+    const rawHeaders = findHeaders(result);
+    if (rawHeaders) headers = JSON.parse(JSON.stringify(rawHeaders));
+  } catch (_) {
+    headers = {};
+  }
+  await writeMessage({ type: "result", ok: true, url, init, headers });
 }
 
 main().catch(async (error) => {
+  const text = firstLineError(error);
   try {
     await writeMessage({
       type: "result",
       ok: false,
-      error: error && error.message ? String(error.message) : String(error),
+      error: text,
+      rateLimited: isRateLimitText(text),
     });
   } catch (_) {}
 }).finally(() => {

@@ -67,6 +67,11 @@ QUALITY_ALIASES: dict[str, str] = {
     "hires": "hires", "hi-res": "hires", "24bit": "hires", "flac24bit": "hires",
     "master": "hires", "母带": "hires",
 }
+SEARCH_ORDERS: dict[str, str] = {
+    "totalrank": "totalrank", "综合排序": "totalrank",
+    "click": "click", "最多播放": "click",
+    "pubdate": "pubdate", "最新发布": "pubdate",
+}
 
 
 def _to_query(params: dict[str, Any]) -> str:
@@ -152,6 +157,12 @@ class BilibiliMusic(BaseMusicPlayer):
         self._quality = QUALITY_ALIASES.get(
             str(self.platform_cfg.quality or "").strip().lower(), "exhigh"
         )
+        self._search_order = SEARCH_ORDERS.get(
+            str(getattr(self.platform_cfg, "search_order", "") or "").strip().lower(),
+            "totalrank",
+        )
+        self._music_only = bool(getattr(self.platform_cfg, "music_only", True))
+        self._compat_mp4 = bool(getattr(self.platform_cfg, "compat_mp4", False))
         self._wbi_keys: dict[str, Any] | None = None
         self._buvid: str | None = None
         self._wbi_failed = False
@@ -291,9 +302,10 @@ class BilibiliMusic(BaseMusicPlayer):
             "keyword": str(keyword or "").strip(),
             "page": 1,
             "page_size": max(1, min(50, limit)),
-            "order": "totalrank",
-            "tids": 3,
+            "order": self._search_order,
         }
+        if self._music_only:
+            params["tids"] = 3
         data: dict[str, Any] = {}
         try:
             data = await self._api(
@@ -436,6 +448,14 @@ class BilibiliMusic(BaseMusicPlayer):
         if not cid:
             logger.warning(f"B站《{song.name}》缺少 cid，无法取流")
             return song
+
+        if self._compat_mp4:
+            url = await self._mp4_url(sp, cid, qn=32)
+            if url:
+                song.audio_url = url
+                song.quality = "MP4"
+                return song
+            logger.debug("B站兼容模式未取到 MP4 流，回退 DASH 音轨")
 
         params: dict[str, Any] = {
             "cid": cid, "qn": 0, "fnval": 4048, "fnver": 0,

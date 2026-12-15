@@ -8,10 +8,13 @@ outbound HTTP traffic is mediated by the Python adapter.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import os
+import re
 import shutil
+import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
@@ -92,11 +95,86 @@ def _extract_url(value: Any, depth: int = 0) -> str | None:
                 return found
         return None
     if isinstance(value, dict):
-        for key in ("url", "musicUrl", "playUrl", "play_url", "src", "data"):
+        for key in (
+            "url",
+            "musicUrl",
+            "playUrl",
+            "play_url",
+            "hlsPlaylistUrl",
+            "m3u8",
+            "src",
+            "data",
+        ):
             found = _extract_url(value.get(key), depth + 1)
             if found:
                 return found
     return None
+
+
+_RATE_LIMIT_RE = re.compile(
+    r"(?:\[HTTP\s*429\]|\bHTTP\s*429\b|\bstatus(?:Code)?\s*[:=]\s*429\b|"
+    r"\bcode\s*[:=]\s*429\b|\b429\b|too\s+many\s+requests|rate[\s-]*limit|"
+    r"请求过于频繁|请求太频繁|访问过于频繁|操作过于频繁|频率限制|触发频控|频控|限流)",
+    re.IGNORECASE,
+)
+_RETRY_AFTER_RE = re.compile(
+    r"(?:retryAfter\s*=\s*(\d{1,4})\s*s?|"
+    r"(?:约|至少|等待|后|retry[^0-9]{0,12})\s*(\d{1,4})\s*(?:秒|s\b|sec)|"
+    r"(\d{1,4})\s*秒后)",
+    re.IGNORECASE,
+)
+
+
+def is_rate_limit_error(value: Any) -> bool:
+    """Whether an LX script error/result indicates upstream rate limiting."""
+    return bool(value) and bool(_RATE_LIMIT_RE.search(str(value)))
+
+
+def _extract_retry_after(value: Any) -> float:
+    """Parse a retry hint from an error message, bounded to 5-120 seconds."""
+    match = _RETRY_AFTER_RE.search(str(value or ""))
+    if match:
+        raw = next((group for group in match.groups() if group), "")
+        try:
+            seconds = int(raw)
+        except ValueError:
+            seconds = 0
+        if seconds > 0:
+            return float(min(120, max(5, seconds + 1)))
+    return 30.0
+
+
+def _sanitize_headers(value: Any) -> dict[str, str]:
+    """Keep bounded, header-safe playback headers returned by LX scripts."""
+    if not isinstance(value, dict):
+        return {}
+    blocked = {
+        "host",
+        "content-length",
+        "connection",
+        "transfer-encoding",
+        "proxy-authorization",
+        "proxy-connection",
+    }
+    result: dict[str, str] = {}
+    for key, item in value.items():
+        if len(result) >= 32:
+            break
+        name = str(key or "").strip()
+        text = str(item if item is not None else "").strip()
+        if (
+            not name
+            or len(name) > 128
+            or len(text) > 8192
+            or name.lower() in blocked
+            or "\r" in name
+            or "\n" in name
+            or "\r" in text
+            or "\n" in text
+        ):
+            continue
+        result[name] = text
+    return result
 
 
 class LxRuntimeRunner:
@@ -112,6 +190,7 @@ class LxRuntimeRunner:
         self.bridge_path = bridge_path or Path(__file__).with_name("lx_runtime_bridge.js")
         self._node = shutil.which("node") or shutil.which("nodejs")
         self._warned_unavailable = False
+        self._rate_limited_until: dict[str, float] = {}
 
     @property
     def available(self) -> bool:
@@ -129,6 +208,32 @@ class LxRuntimeRunner:
         timeout: float | None = None,
     ) -> str | None:
         """Resolve a playback URL and service HTTP requests over RPC."""
+        result = await self.resolve_ex(
+            script,
+            source=source,
+            music_info=music_info,
+            quality=quality,
+            request_handler=request_handler,
+            timeout=timeout,
+        )
+        return str(result["url"]) if result else None
+
+    async def resolve_ex(
+        self,
+        script: str,
+        *,
+        source: str,
+        music_info: dict[str, Any],
+        quality: str,
+        request_handler: RequestHandler,
+        timeout: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Resolve a playback URL plus optional playback headers.
+
+        Returns:
+            ``{"url": ..., "headers": {...}}`` when a declared URL is produced,
+            or None when unavailable, unsupported, failed or rate limited.
+        """
         if not self.available:
             if not self._warned_unavailable:
                 logger.warning("LX 运行时音源需要 Node.js，当前环境未找到 node")
@@ -144,6 +249,16 @@ class LxRuntimeRunner:
         if len(script_bytes) > self.MAX_SCRIPT_BYTES:
             logger.warning("LX 运行时脚本超过 2 MB，拒绝执行")
             return None
+        script_key = hashlib.sha1(script_bytes).hexdigest()[:16]
+        now = time.monotonic()
+        cooldown_until = self._rate_limited_until.get(script_key, 0.0)
+        if cooldown_until > now:
+            logger.debug(
+                f"LX 运行时音源处于限流冷却期，跳过约 {int(cooldown_until - now) + 1} 秒"
+            )
+            return None
+        if cooldown_until:
+            self._rate_limited_until.pop(script_key, None)
 
         try:
             payload = json.dumps(
@@ -199,6 +314,7 @@ class LxRuntimeRunner:
         rpc_semaphore = asyncio.Semaphore(self.MAX_RPC_CONCURRENCY)
         rpc_tasks: set[asyncio.Task] = set()
         stderr_tail = bytearray()
+        saw_rate_limit = False
 
         async def drain_stderr() -> None:
             while True:
@@ -225,6 +341,7 @@ class LxRuntimeRunner:
                 await process.stdin.drain()
 
         async def service_request(message: dict[str, Any]) -> None:
+            nonlocal saw_rate_limit
             request_id = message.get("id")
             try:
                 url = str(message.get("url") or "")
@@ -239,6 +356,12 @@ class LxRuntimeRunner:
                     result = await asyncio.wait_for(
                         request_handler(url, options), timeout=min(18.0, remaining)
                     )
+                if isinstance(result, dict):
+                    try:
+                        if int(result.get("statusCode") or 0) == 429:
+                            saw_rate_limit = True
+                    except (TypeError, ValueError):
+                        pass
                 await send_rpc_reply({"id": request_id, "response": result})
             except asyncio.CancelledError:
                 raise
@@ -250,7 +373,7 @@ class LxRuntimeRunner:
                 except (BrokenPipeError, ConnectionError, OSError):
                     pass
 
-        result_url: str | None = None
+        result_payload: dict[str, Any] | None = None
         try:
             process.stdin.write(payload)
             await process.stdin.drain()
@@ -278,6 +401,12 @@ class LxRuntimeRunner:
                     task.add_done_callback(rpc_tasks.discard)
                     continue
                 if message.get("type") == "result":
+                    error_text = str(message.get("error") or "")
+                    rate_limited = (
+                        bool(message.get("rateLimited"))
+                        or saw_rate_limit
+                        or is_rate_limit_error(error_text)
+                    )
                     if message.get("ok"):
                         url = _extract_url(message.get("url"))
                         init = message.get("init")
@@ -287,13 +416,33 @@ class LxRuntimeRunner:
                             and is_public_http_url(url)
                             and _source_supports(init, str(source), str(quality))
                         ):
-                            result_url = url
-                        elif url and not _source_supports(init, str(source), str(quality)):
+                            result_payload = {
+                                "url": url,
+                                "headers": _sanitize_headers(message.get("headers")),
+                            }
+                        elif url and not _source_supports(
+                            init, str(source), str(quality)
+                        ):
                             logger.debug(
                                 f"LX 运行时脚本未声明 {source}/{quality}，拒绝采用返回结果"
                             )
-                    elif message.get("error"):
-                        logger.debug(f"LX 运行时解析未成功：{message['error']}")
+                    elif error_text:
+                        logger.debug(f"LX 运行时解析未成功：{error_text}")
+                    if result_payload is None and rate_limited:
+                        retry_seconds = _extract_retry_after(error_text)
+                        self._rate_limited_until[script_key] = (
+                            time.monotonic() + retry_seconds
+                        )
+                        if len(self._rate_limited_until) > 64:
+                            cutoff = time.monotonic()
+                            self._rate_limited_until = {
+                                key: until
+                                for key, until in self._rate_limited_until.items()
+                                if until > cutoff
+                            }
+                        logger.info(
+                            f"LX 运行时音源触发限流，冷却约 {int(retry_seconds)} 秒"
+                        )
                     break
         except asyncio.TimeoutError:
             logger.debug("LX 运行时解析超时")
@@ -321,7 +470,7 @@ class LxRuntimeRunner:
                 text = stderr_tail.decode("utf-8", errors="replace").strip()
                 if text:
                     logger.debug(f"LX 运行时日志：{text[-1000:]}")
-        return result_url
+        return result_payload
 
 
-__all__ = ["LxRuntimeRunner", "is_public_http_url"]
+__all__ = ["LxRuntimeRunner", "is_public_http_url", "is_rate_limit_error"]

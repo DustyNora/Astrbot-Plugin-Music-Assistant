@@ -10,68 +10,11 @@ import pytest
 
 from core.music_store import MusicStore
 from core.telemetry import Telemetry
-from core.web_controller import (
-    SETTINGS_SECTIONS,
-    WebController,
-    _setting_in,
-    _setting_out,
-)
+from astrbot.core.config.astrbot_config import AstrBotConfig
+from astrbot.core.star.context import Context
 
-
-def test_settings_sections_are_well_formed() -> None:
-    """白名单定义自身要自洽：类型合法、键唯一、选项齐全。"""
-    seen: set[tuple[str, str]] = set()
-    for section in SETTINGS_SECTIONS:
-        assert section["key"] and section["title"]
-        for item in section["items"]:
-            assert (section["key"], item["key"]) not in seen
-            seen.add((section["key"], item["key"]))
-            assert item["type"] in {"bool", "int", "select", "multi", "text"}
-            if item["type"] in {"select", "multi"}:
-                assert item["options"], item["key"]
-
-
-def test_setting_in_validates_and_coerces() -> None:
-    bool_item = {"type": "bool", "label": "开关"}
-    assert _setting_in(bool_item, True) is True
-    with pytest.raises(ValueError):
-        _setting_in(bool_item, 1)
-
-    int_item = {"type": "int", "label": "数量", "min": 1, "max": 20}
-    assert _setting_in(int_item, 100) == 20
-    assert _setting_in(int_item, 0) == 1
-    with pytest.raises(ValueError):
-        _setting_in(int_item, "5")
-
-    select_item = {"type": "select", "label": "格式", "options": ["auto", "mp3"]}
-    assert _setting_in(select_item, "mp3") == "mp3"
-    with pytest.raises(ValueError):
-        _setting_in(select_item, "flac")
-
-    multi_item = {
-        "type": "multi",
-        "label": "方式",
-        "options": ["a", "b", "c"],
-    }
-    assert _setting_in(multi_item, ["b", "a", "b"]) == ["b", "a"]
-    with pytest.raises(ValueError):
-        _setting_in(multi_item, [])
-
-    text_item = {"type": "text", "label": "顺序", "max_length": 10}
-    assert _setting_in(text_item, "  wy,tx  ") == "wy,tx"
-    assert _setting_in(text_item, "12345678901234") == "1234567890"
-    with pytest.raises(ValueError):
-        _setting_in(text_item, 123)
-    with pytest.raises(ValueError):
-        _setting_in(multi_item, ["x"])
-
-
-def test_setting_out_normalizes() -> None:
-    assert _setting_out({"type": "multi", "options": ["a", "b"]}, ["a", "x", None]) == ["a"]
-    assert _setting_out({"type": "int", "min": 1, "max": 5}, 99) == 5
-    assert _setting_out({"type": "int", "min": 1, "max": 5}, None) == 1
-    assert _setting_out({"type": "bool", "options": []}, "yes") is True
-    assert _setting_out({"type": "select", "options": ["auto"]}, "bogus") == "auto"
+from core.config import PluginConfig
+from core.web_controller import WebController
 
 
 def _controller(tmp_path: Path, monkeypatch) -> WebController:
@@ -129,21 +72,6 @@ async def test_voice_env_reports_dependencies(tmp_path: Path, monkeypatch) -> No
 
 async def _async_encoders(value: frozenset[str]) -> frozenset[str]:
     return value
-
-
-@pytest.mark.asyncio
-async def test_settings_get_returns_sections(tmp_path: Path, monkeypatch) -> None:
-    controller = _controller(tmp_path, monkeypatch)
-    response = await controller.console_settings()
-    payload = response["payload"]
-
-    keys = {section["key"]: section for section in payload["sections"]}
-    assert set(keys) == {"send_config", "search_config", "lx_settings"}
-    voice_format = next(
-        item for item in keys["send_config"]["items"] if item["key"] == "voice_format"
-    )
-    assert voice_format["type"] == "select"
-    assert voice_format["value"] in voice_format["options"]
 
 
 @pytest.mark.asyncio
@@ -360,3 +288,112 @@ async def test_install_font_skips_when_already_full(tmp_path, monkeypatch) -> No
     assert payload["ok"] is True
     assert "已是完整字库" in payload["message"]
     assert called is False
+
+
+# ---------------------------------------------------------------------------
+# 配置统一入口：WebUI 不再维护重复的快捷设置，修改直接写回插件配置
+# ---------------------------------------------------------------------------
+
+SCHEMA = __import__("json").loads(
+    (Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text(encoding="utf-8")
+)
+
+
+def _schema_defaults(node: dict):
+    if node.get("type") == "template_list":
+        return []
+    if node.get("type") != "object":
+        return node.get("default")
+    return {key: _schema_defaults(item) for key, item in node.get("items", {}).items()}
+
+
+def _plugin_config(tmp_path: Path) -> tuple[PluginConfig, AstrBotConfig, list[int]]:
+    saves: list[int] = []
+
+    class TrackedConfig(AstrBotConfig):
+        def save_config(self) -> None:
+            saves.append(1)
+
+    data = {key: _schema_defaults(node) for key, node in SCHEMA.items()}
+    raw = TrackedConfig(data)
+    return PluginConfig(raw, Context()), raw, saves
+
+
+def test_console_settings_shortcut_api_and_ui_are_removed() -> None:
+    from core import web_controller
+
+    assert not hasattr(WebController, "console_settings")
+    assert not hasattr(web_controller, "SETTINGS_SECTIONS")
+    app_js = (
+        Path(__file__).resolve().parents[1] / "views" / "music" / "app.js"
+    ).read_text(encoding="utf-8")
+    assert "console/settings" not in app_js
+    assert "settingsPanel" not in app_js
+    assert "saveSettings" not in app_js
+
+
+def test_webui_edits_update_original_plugin_config(tmp_path: Path) -> None:
+    cfg, raw, saves = _plugin_config(tmp_path)
+    assert set(cfg.players.keys()) == {
+        "lx",
+        "netease",
+        "qqmusic",
+        "kugou",
+        "kuwo",
+        "bilibili",
+    }
+    before = len(saves)
+    bili_entry = next(
+        item for item in cfg.platforms or [] if item["__template_key"] == "bilibili"
+    )
+    lx_entry = raw["lx_settings"]
+
+    # 平台节点直接引用 AstrBotConfig 里的原始条目，而不是副本。
+    cfg.players.bilibili.music_only = False
+    cfg.players.bilibili.compat_mp4 = True
+    cfg.players.bilibili.search_order = "click"
+    cfg.players.bilibili.enable = True
+    assert bili_entry["music_only"] is False
+    assert bili_entry["compat_mp4"] is True
+    assert bili_entry["search_order"] == "click"
+    assert bili_entry["enable"] is True
+
+    # LX 全局设置也是实时代理，修改直接进入 lx_settings。
+    cfg.players.lx.quality = "320k"
+    cfg.players.lx.enable = False
+    assert lx_entry["quality"] == "320k"
+    assert lx_entry["enable"] is False
+
+    # 禁用平台仍保留在 players 中（WebUI 可重新启用），但不参与运行时初始化。
+    cfg.players.bilibili.enable = False
+    assert "bilibili" in cfg.players.keys()
+    assert "bilibili" not in cfg.players.enabled_platforms()
+    assert "lx" not in cfg.players.enabled_platforms()
+    assert len(saves) == before
+
+
+@pytest.mark.asyncio
+async def test_console_toggle_and_reorder_sync_raw_platforms(tmp_path: Path) -> None:
+    from core.music_service import MusicService
+
+    cfg, raw, saves = _plugin_config(tmp_path)
+    service = MusicService.__new__(MusicService)
+    service.cfg = cfg
+    service.players = []
+    before = len(saves)
+
+    await service.set_player_enabled("bilibili", False)
+    bili_entry = next(
+        item for item in raw["platforms"] if item["__template_key"] == "bilibili"
+    )
+    assert bili_entry["enable"] is False
+    assert len(saves) == before + 1
+
+    order = ["lx", "kugou", "bilibili", "netease", "qqmusic", "kuwo"]
+    service.reorder_players(order)
+    keys = [item["__template_key"] for item in raw["platforms"]]
+    assert keys == ["kugou", "bilibili", "netease", "qqmusic", "kuwo"]
+    assert [item["priority"] for item in raw["platforms"]] == [2, 3, 4, 5, 6]
+    assert cfg.players.lx.priority == 1
+    assert raw["lx_settings"]["priority"] == 1
+    assert len(saves) == before + 2

@@ -389,6 +389,15 @@ class MusicService:
             raise ValueError("order must contain every configured source exactly once")
         for index, name in enumerate(order):
             getattr(self.cfg.players, name).priority = index + 1
+        # 让 template_list 里的条目顺序与 priority 保持一致，插件配置面板
+        # 重新加载后看到的顺序才会和 WebUI 同步。
+        raw_platforms = getattr(self.cfg, "platforms", None)
+        if isinstance(raw_platforms, list):
+            raw_platforms.sort(
+                key=lambda item: int(item.get("priority") or 0)
+                if isinstance(item, dict)
+                else 0
+            )
         self.cfg.save_config()
 
     @staticmethod

@@ -213,6 +213,7 @@ class LxMusic(BaseMusicPlayer):
         self._runtime = LxRuntimeRunner()
         self._runtime_script_cache: dict[str, tuple[float, str]] = {}
         self._runtime_dns_cache: dict[tuple[str, int], tuple[float, bool]] = {}
+        self._runtime_headers: dict[str, dict[str, str]] = {}
         self._zddyr_token = ""
         self._zddyr_token_at = 0.0
 
@@ -542,6 +543,22 @@ class LxMusic(BaseMusicPlayer):
             script = await self._runtime_script(profile)
             if not script:
                 return None
+            resolve_ex = getattr(self._runtime, "resolve_ex", None)
+            if callable(resolve_ex):
+                result = await resolve_ex(
+                    script,
+                    source=runtime_platform,
+                    quality=runtime_quality,
+                    music_info=music_info,
+                    request_handler=self._runtime_http_request,
+                )
+                if not isinstance(result, dict):
+                    return None
+                url = str(result.get("url") or "")
+                if not url:
+                    return None
+                self._remember_runtime_headers(url, result.get("headers"))
+                return url
             return await self._runtime.resolve(
                 script,
                 source=runtime_platform,
@@ -614,6 +631,56 @@ class LxMusic(BaseMusicPlayer):
             logger.debug(f"LX 通道 {name} 未返回地址（{platform}/{quality}）")
         remember_token()
         return None
+
+    def _remember_runtime_headers(self, url: str, headers: Any) -> None:
+        """Keep sanitized playback headers returned by an LX script for this URL."""
+        if not isinstance(headers, dict) or not headers:
+            return
+        cleaned: dict[str, str] = {}
+        for key, value in headers.items():
+            name = str(key or "").strip()
+            text = str(value if value is not None else "").strip()
+            if (
+                not name
+                or len(name) > 128
+                or len(text) > 8192
+                or "\r" in name
+                or "\n" in name
+                or "\r" in text
+                or "\n" in text
+            ):
+                continue
+            cleaned[name] = text
+        if not cleaned:
+            return
+        if len(self._runtime_headers) >= 256:
+            self._runtime_headers.clear()
+        self._runtime_headers[url] = cleaned
+
+    def _download_headers(self, url: str) -> dict[str, str]:
+        """Merge script-provided playback headers with the base CDN headers."""
+        headers = super()._download_headers(url)
+        extra = self._runtime_headers.get(url) if isinstance(self._runtime_headers, dict) else None
+        if isinstance(extra, dict):
+            blocked = {
+                "host",
+                "content-length",
+                "connection",
+                "transfer-encoding",
+                "proxy-authorization",
+                "proxy-connection",
+                "range",
+            }
+            for key, value in extra.items():
+                if str(key).lower() not in blocked:
+                    headers[str(key)] = str(value)
+        return headers
+
+    async def close(self) -> None:
+        """Release cached runtime playback headers and base resources."""
+        if isinstance(self._runtime_headers, dict):
+            self._runtime_headers.clear()
+        await super().close()
 
     def _runtime_music_info(
         self, song: Song, platform: str, quality: str, ids: dict[str, Any]

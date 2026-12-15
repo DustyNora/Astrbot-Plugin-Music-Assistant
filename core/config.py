@@ -149,6 +149,59 @@ class ConfigNodeContainer:
         return self._nodes.items()
 
 
+class _LxPlayerData(MutableMapping[str, Any]):
+    """Live view over ``lx_settings`` presented as a platform player item.
+
+    The LX source keeps its settings under ``lx_settings`` in the AstrBot
+    config, while the runtime expects a platform node. Delegating reads and
+    writes to the underlying config dict keeps both views in sync and makes
+    changes from the WebUI or the plugin config panel persist with
+    ``save_config()``.
+    """
+
+    _VIRTUAL_DEFAULTS: Mapping[str, Any] = MappingProxyType(
+        {
+            "__template_key": "lx",
+            "enable": True,
+            "priority": 1,
+            "trigger_words": [],
+            "default_sub_source": "auto",
+        }
+    )
+
+    def __init__(self, data: MutableMapping[str, Any]):
+        self._data = data
+
+    def __getitem__(self, key: str) -> Any:
+        if key in self._data:
+            value = self._data[key]
+            if value is not None:
+                return value
+        if key in self._VIRTUAL_DEFAULTS:
+            return self._VIRTUAL_DEFAULTS[key]
+        raise KeyError(key)
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        if key == "__template_key":
+            return
+        self._data[key] = value
+
+    def __delitem__(self, key: str) -> None:
+        self._data.pop(key, None)
+
+    def __iter__(self):
+        return iter(set(self._data) | set(self._VIRTUAL_DEFAULTS))
+
+    def __len__(self) -> int:
+        return len(set(self._data) | set(self._VIRTUAL_DEFAULTS))
+
+    def get(self, key: str, default: Any = None) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+
 class MusicPlayerItem(ConfigNode):
     """Configuration for one music source platform."""
 
@@ -168,6 +221,9 @@ class MusicPlayerItem(ConfigNode):
     enc_sec_key: str | None
     enc_params: str | None
     quality: str | None
+    search_order: str | None
+    music_only: bool | None
+    compat_mp4: bool | None
 
     @property
     def name(self) -> str:
@@ -279,21 +335,19 @@ class PluginConfig(ConfigNode):
         if changed:
             self.save_config()
 
-        lx_item = dict(self.lx_settings.raw_data()) if self.lx_settings else {}
-        lx_item.update(
-            {
-                "__template_key": "lx",
-                "enable": True,
-                "priority": 1,
-                "trigger_words": [],
-                "default_sub_source": "auto",
-            }
+        lx_data = (
+            self.lx_settings._data
+            if isinstance(getattr(self.lx_settings, "_data", None), MutableMapping)
+            else self._data.setdefault("lx_settings", {})
         )
-        enabled = [lx_item]
-        enabled += [
-            dict(item) for item in self.platforms or [] if item.get("enable")
-        ]
-        self._players = MusicPlayerConfig(enabled)
+        # Keep every configured platform (including disabled ones) in the
+        # collection: WebUI/console can show and re-enable them, while
+        # MusicService still filters by ``enabled_platforms()`` on startup.
+        # Entries are the raw dicts inside AstrBotConfig (not copies), so
+        # toggling enable/priority persists on save_config().
+        self._players = MusicPlayerConfig(
+            [_LxPlayerData(lx_data), *list(self.platforms or [])]
+        )
 
     def _conf_schema_data(self) -> dict[str, Any]:
         """Load and cache the plugin's configuration schema."""

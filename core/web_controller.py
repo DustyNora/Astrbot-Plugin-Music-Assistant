@@ -59,7 +59,8 @@ class WebController:
             "kugou": asyncio.Lock(),
         }
         self._voice_install_lock = asyncio.Lock()
-        routes = [            ("/sources", self.list_sources, ["GET"], "List enabled music sources"),
+        routes = [
+            ("/sources", self.list_sources, ["GET"], "List enabled music sources"),
             ("/logins", self.list_logins, ["GET"], "List music login states"),
             (
                 "/logins/<platform>",
@@ -216,12 +217,6 @@ class WebController:
                 self.console_voice_install,
                 ["POST"],
                 "Install a voice dependency (ffmpeg or pilk) on demand",
-            ),
-            (
-                "/console/settings",
-                self.console_settings,
-                ["GET", "POST"],
-                "Read or update editable plugin settings",
             ),
         ]
         for route, handler, methods, description in routes:
@@ -477,6 +472,8 @@ class WebController:
             if name not in configured_players:
                 continue
             player_config = getattr(self.cfg.players, name)
+            if not getattr(player_config, "enable", True):
+                continue
             cookies = player_config.cookies or ""
             configured = (
                 bool(player_config.uin)
@@ -515,6 +512,8 @@ class WebController:
             return error_response(
                 "music login provider is not configured", status_code=404
             )
+        if not getattr(getattr(self.cfg.players, platform), "enable", True):
+            return error_response("music login provider is disabled", status_code=404)
 
         async with self._login_locks[platform]:
             current = self._login_states.get(platform)
@@ -1449,234 +1448,3 @@ class WebController:
                     "target": target,
                 }
             )
-
-    async def console_settings(self):
-        """Read or update the editable plugin settings from the WebUI.
-
-        GET 返回白名单内的配置项定义与当前值；POST 按同一份白名单校验后写回
-        配置并持久化。发送/搜索配置在每次点歌时现读，保存后无需重载即可生效。
-        """
-        if request.method == "GET":
-            sections = []
-            for spec in SETTINGS_SECTIONS:
-                node = getattr(self.cfg, spec["key"], None)
-                items = []
-                for item in spec["items"]:
-                    raw = getattr(node, item["key"], None)
-                    items.append({**item, "value": _setting_out(item, raw)})
-                sections.append({"key": spec["key"], "title": spec["title"], "items": items})
-            return json_response({"sections": sections})
-
-        payload = await request.json(default={})
-        values = payload.get("values") if isinstance(payload, dict) else None
-        if not isinstance(values, dict):
-            return error_response("values is required")
-
-        applied: dict[str, dict[str, Any]] = {}
-        for section_key, section_values in values.items():
-            spec = next(
-                (item for item in SETTINGS_SECTIONS if item["key"] == section_key), None
-            )
-            if spec is None:
-                return error_response(f"unknown settings section: {section_key}")
-            if not isinstance(section_values, dict):
-                return error_response(f"section {section_key} must be an object")
-            node = getattr(self.cfg, section_key, None)
-            if node is None:
-                return error_response(f"settings section unavailable: {section_key}")
-            for item_key, raw_value in section_values.items():
-                item = next((x for x in spec["items"] if x["key"] == item_key), None)
-                if item is None:
-                    return error_response(f"unknown setting: {section_key}.{item_key}")
-                try:
-                    value = _setting_in(item, raw_value)
-                except ValueError as exc:
-                    return error_response(str(exc))
-                setattr(node, item_key, value)
-                applied.setdefault(section_key, {})[item_key] = value
-
-        if applied:
-            try:
-                await asyncio.to_thread(self.cfg.save_config)
-            except Exception as exc:
-                logger.warning(f"Failed to persist settings: {exc}")
-                return error_response(f"保存失败：{exc}", status_code=500)
-        return json_response({"ok": True, "values": applied})
-
-
-# ---------------------------------------------------------------------------
-# WebUI 可编辑配置的白名单定义。type: bool / int / select / multi
-# ---------------------------------------------------------------------------
-SETTINGS_SECTIONS: list[dict[str, Any]] = [
-    {
-        "key": "send_config",
-        "title": "发送与语音",
-        "items": [
-            {
-                "key": "send_modes",
-                "type": "multi",
-                "ordered": True,
-                "options": [
-                    "ark_card",
-                    "native_card",
-                    "record_local",
-                    "record_link",
-                    "file_local",
-                    "file_link",
-                    "text",
-                ],
-                "label": "发送方式",
-                "hint": "按序号顺序尝试，可用箭头调整优先级；语音/文件模式才需要转码",
-            },
-            {"key": "enable_comments", "type": "bool", "label": "附带热评"},
-            {"key": "enable_lyrics", "type": "bool", "label": "附带歌词图"},
-            {
-                "key": "voice_format",
-                "type": "select",
-                "options": ["auto", "mp3", "amr", "off"],
-                "label": "语音条格式",
-                "hint": "off 表示不发语音条（不转码）",
-            },
-            {"key": "voice_transcode", "type": "bool", "label": "语音条转码"},
-            {
-                "key": "voice_payload",
-                "type": "select",
-                "options": ["auto", "file", "base64"],
-                "label": "语音条上传方式",
-            },
-            {
-                "key": "voice_max_seconds",
-                "type": "int",
-                "min": 0,
-                "max": 3600,
-                "label": "语音条最长时长（秒）",
-                "hint": "0 = 不裁剪",
-            },
-            {"key": "onebot_direct_audio", "type": "bool", "label": "OneBot 音频直发"},
-            {"key": "ffmpeg_auto_install", "type": "bool", "label": "ffmpeg 缺失时自动安装"},
-            {"key": "return_play_song_result", "type": "bool", "label": "返回点歌结果给 LLM"},
-        ],
-    },
-    {
-        "key": "search_config",
-        "title": "搜索与选歌",
-        "items": [
-            {"key": "song_limit", "type": "int", "min": 1, "max": 20, "label": "候选数量"},
-            {
-                "key": "select_modes",
-                "type": "multi",
-                "options": ["button", "text", "image", "single"],
-                "label": "选歌方式",
-            },
-            {"key": "cards_per_row", "type": "int", "min": 1, "max": 5, "label": "候选图每行列数"},
-            {"key": "timeout", "type": "int", "min": 5, "max": 300, "label": "选歌等待（秒）"},
-            {"key": "recall_select", "type": "bool", "label": "成功后撤回候选"},
-        ],
-    },
-    {
-        "key": "lx_settings",
-        "title": "换源与检测",
-        "items": [
-            {
-                "key": "platform_order",
-                "type": "text",
-                "max_length": 200,
-                "label": "跨平台顺序",
-                "hint": "逗号分隔：wy,tx,kg,kw,qs,mg；留空用默认顺序",
-                "placeholder": "wy,tx,kg,kw,qs,mg",
-            },
-            {
-                "key": "script_order",
-                "type": "text",
-                "max_length": 200,
-                "label": "跨脚本顺序",
-                "hint": "按顺序尝试的已启用内置脚本 ID，逗号分隔；填 all 表示全部内置脚本，留空不跨脚本",
-                "placeholder": "huibi,molan,hyw_1_3_1",
-            },
-            {
-                "key": "platform_sources",
-                "type": "text",
-                "max_length": 200,
-                "label": "各平台指定音源",
-                "hint": "格式 平台=脚本，逗号分隔，如 wy=huibi,tx=molan",
-                "placeholder": "wy=huibi,tx=molan",
-            },
-            {
-                "key": "fallback_strategy",
-                "type": "select",
-                "options": ["quality_first", "script_first"],
-                "label": "跨脚本与降级顺序",
-                "hint": "同脚本先降级＝音质降到底再换脚本；跨脚本保高音质＝先试遍各脚本再降一档",
-            },
-            {
-                "key": "auto_probe",
-                "type": "bool",
-                "label": "每天自动检测音源",
-                "hint": "后台低占用并发探测全部内置音源，按解析覆盖挑最优",
-            },
-            {
-                "key": "auto_probe_hour",
-                "type": "int",
-                "min": 0,
-                "max": 23,
-                "label": "自动检测时间（点）",
-                "hint": "本地时间 0-23，建议低峰时段",
-            },
-            {
-                "key": "auto_probe_apply",
-                "type": "bool",
-                "label": "自动切换到最优音源",
-                "hint": "关闭时只记录检测结果，不改动当前内置音源",
-            },
-        ],
-    },
-]
-
-
-def _setting_out(item: dict[str, Any], raw: Any) -> Any:
-    """把配置里的原始值整理成前端可渲染的形态。"""
-    if item["type"] == "multi":
-        return [v for v in (raw or []) if v in item["options"]]
-    if item["type"] == "int":
-        try:
-            return max(int(item.get("min", 0)), min(int(raw or 0), int(item.get("max", 0))))
-        except (TypeError, ValueError):
-            return item.get("min", 0)
-    if item["type"] == "bool":
-        return bool(raw)
-    if item["type"] == "text":
-        return str(raw or "")
-    return raw if raw in item.get("options", [raw]) else (item.get("options") or [""])[0]
-
-
-def _setting_in(item: dict[str, Any], raw: Any):
-    """校验并转换前端提交的值；非法时抛 ``ValueError``。"""
-    kind = item["type"]
-    if kind == "bool":
-        if not isinstance(raw, bool):
-            raise ValueError(f"{item['label']} 需要布尔值")
-        return raw
-    if kind == "int":
-        if isinstance(raw, bool) or not isinstance(raw, int):
-            raise ValueError(f"{item['label']} 需要整数")
-        return max(int(item.get("min", 0)), min(raw, int(item.get("max", 0))))
-    if kind == "select":
-        if raw not in item["options"]:
-            raise ValueError(f"{item['label']} 仅支持 {'/'.join(item['options'])}")
-        return raw
-    if kind == "multi":
-        if not isinstance(raw, list) or not raw:
-            raise ValueError(f"{item['label']} 至少选择一项")
-        picked: list[str] = []
-        for value in raw:
-            if value not in item["options"]:
-                raise ValueError(f"{item['label']} 含无效选项：{value}")
-            if value not in picked:
-                picked.append(value)
-        return picked
-    if kind == "text":
-        if not isinstance(raw, str):
-            raise ValueError(f"{item['label']} 需要文本")
-        limit = int(item.get("max_length", 500))
-        return raw.strip()[:limit]
-    raise ValueError(f"{item['label']} 类型不支持")

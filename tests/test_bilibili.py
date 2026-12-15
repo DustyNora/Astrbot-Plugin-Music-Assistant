@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,13 +18,16 @@ from core.platform.bilibili import (
 )
 
 
-def _cfg(tmp_path: Path) -> SimpleNamespace:
-    item = SimpleNamespace(
-        enable=True, priority=6, quality="exhigh", cookies="", proxy="",
-        trigger_words=[], default_sub_source=None, base_url="",
-        subscription_url="", builtin_source=None, api_token="", region=None,
-        uin="", enc_sec_key="", enc_params="",
-    )
+def _cfg(tmp_path: Path, **overrides) -> SimpleNamespace:
+    values = {
+        "enable": True, "priority": 6, "quality": "exhigh", "cookies": "", "proxy": "",
+        "trigger_words": [], "default_sub_source": None, "base_url": "",
+        "subscription_url": "", "builtin_source": None, "api_token": "", "region": None,
+        "uin": "", "enc_sec_key": "", "enc_params": "",
+        "search_order": "totalrank", "music_only": True, "compat_mp4": False,
+    }
+    values.update(overrides)
+    item = SimpleNamespace(**values)
     return SimpleNamespace(
         players=SimpleNamespace(bilibili=item),
         platforms=[], temp_dir=tmp_path, data_dir=tmp_path,
@@ -179,3 +183,87 @@ async def test_fetch_comments_handles_string_content_and_top_replies(tmp_path: P
 def test_platform_registered() -> None:
     names = {p.platform.name for p in BilibiliMusic.get_all_subclass()}
     assert "bilibili" in names
+
+
+def test_bilibili_schema_exposes_search_and_compat_options() -> None:
+    schema = json.loads(
+        (Path(__file__).resolve().parents[1] / "_conf_schema.json").read_text(encoding="utf-8")
+    )
+    items = schema["platforms"]["templates"]["bilibili"]["items"]
+    assert items["search_order"]["options"] == ["totalrank", "click", "pubdate"]
+    assert items["search_order"]["default"] == "totalrank"
+    assert items["music_only"]["type"] == "bool"
+    assert items["music_only"]["default"] is True
+    assert items["compat_mp4"]["type"] == "bool"
+    assert items["compat_mp4"]["default"] is False
+
+
+def test_bilibili_search_order_alias_and_fallback(tmp_path: Path) -> None:
+    assert BilibiliMusic(_cfg(tmp_path, search_order="最多播放"))._search_order == "click"
+    assert BilibiliMusic(_cfg(tmp_path, search_order="最新发布"))._search_order == "pubdate"
+    assert BilibiliMusic(_cfg(tmp_path, search_order="bogus"))._search_order == "totalrank"
+    assert BilibiliMusic(_cfg(tmp_path, search_order="pubdate"))._music_only is True
+
+
+@pytest.mark.asyncio
+async def test_fetch_songs_honors_order_and_music_only_off(tmp_path: Path, monkeypatch) -> None:
+    player = BilibiliMusic(_cfg(tmp_path, search_order="最多播放", music_only=False))
+    seen: dict = {}
+
+    async def fake_api(path, params=None, **kwargs):
+        seen.update(params or {})
+        return {"result": []}
+
+    monkeypatch.setattr(player, "_api", fake_api)
+    assert await player.fetch_songs("晴天", 5) == []
+    assert seen["order"] == "click"
+    assert "tids" not in seen
+
+
+@pytest.mark.asyncio
+async def test_fetch_extra_compat_mp4_prefers_mp4_stream(tmp_path: Path, monkeypatch) -> None:
+    player = BilibiliMusic(_cfg(tmp_path, compat_mp4=True))
+    song = Song(
+        id="BV1", source="bilibili",
+        source_params={"bvid": "BV1", "aid": 1, "cid": 999},
+    )
+    calls: list[dict] = []
+
+    async def fake_api(path, params=None, **kwargs):
+        calls.append(dict(params or {}))
+        assert "playurl" in path
+        return {"durl": [{"url": "https://cdn.example.com/video.mp4"}]}
+
+    monkeypatch.setattr(player, "_api", fake_api)
+    result = await player.fetch_extra(song)
+    assert result.audio_url == "https://cdn.example.com/video.mp4"
+    assert result.quality == "MP4"
+    assert len(calls) == 1
+    assert calls[0]["fnval"] == 1
+    assert calls[0]["platform"] == "html5"
+
+
+@pytest.mark.asyncio
+async def test_fetch_extra_compat_mp4_falls_back_to_dash(tmp_path: Path, monkeypatch) -> None:
+    player = BilibiliMusic(_cfg(tmp_path, compat_mp4=True))
+    song = Song(
+        id="BV1", source="bilibili",
+        source_params={"bvid": "BV1", "aid": 1, "cid": 999},
+    )
+    modes: list[int] = []
+
+    async def fake_api(path, params=None, **kwargs):
+        fnval = int((params or {}).get("fnval") or 0)
+        modes.append(fnval)
+        if fnval == 1:
+            return {"durl": []}
+        return {"dash": {"audio": [
+            {"id": 30216, "baseUrl": "u64"},
+            {"id": 30280, "baseUrl": "u192"},
+        ]}}
+
+    monkeypatch.setattr(player, "_api", fake_api)
+    result = await player.fetch_extra(song)
+    assert result.audio_url == "u192"
+    assert result.quality == "192K"
+    assert modes == [1, 4048]

@@ -21,6 +21,13 @@ from ..config import PluginConfig
 _KEEP_COOKIES = ("MUSIC_U", "__csrf")
 _DEFAULT_COOKIES = {"os": "pc", "appver": "2.9.7"}
 
+# 登录成功的 803 响应里，MUSIC_U 可能藏在任意层级的字符串字段中（cookie、
+# data.cookie、JSON 字符串等）。用正则把它们一并捞出来做兜底。
+import re as _re
+
+_MUSIC_U_RE = _re.compile(r"MUSIC_U=([^;,\s\"']+)")
+_CSRF_RE = _re.compile(r"__csrf=([^;,\s\"']+)")
+
 
 class NetEaseLogin:
     """Manage the single active NetEase Cloud Music QR login flow."""
@@ -58,19 +65,37 @@ class NetEaseLogin:
         headers: Any,
         body: dict[str, Any],
     ) -> dict[str, str]:
-        """Merge cookies returned in the body, Set-Cookie headers and jar."""
+        """Merge cookies from the body, Set-Cookie headers, jar and any nested text."""
         found: dict[str, str] = {}
-        body_cookie = body.get("cookie")
-        if isinstance(body_cookie, str):
-            for name, value in cls._parse_cookie_pairs(body_cookie).items():
-                if name in _KEEP_COOKIES and value:
-                    found[name] = value
+
+        def absorb(text: str) -> None:
+            match = _MUSIC_U_RE.search(text)
+            if match and match.group(1) and "MUSIC_U" not in found:
+                found["MUSIC_U"] = match.group(1)
+            csrf = _CSRF_RE.search(text)
+            if csrf and csrf.group(1) and "__csrf" not in found:
+                found["__csrf"] = csrf.group(1)
+
+        def walk(value: Any, depth: int = 0) -> None:
+            if depth > 6:
+                return
+            if isinstance(value, str):
+                absorb(value)
+            elif isinstance(value, dict):
+                for item in value.values():
+                    walk(item, depth + 1)
+            elif isinstance(value, list):
+                for item in value:
+                    walk(item, depth + 1)
+
+        walk(body)
         set_cookies = headers.getall("Set-Cookie", []) if headers else []
         for line in set_cookies:
+            absorb(str(line))
             head = str(line).split(";", 1)[0]
             name, separator, value = head.partition("=")
             if separator and name.strip() in _KEEP_COOKIES and value.strip():
-                found[name.strip()] = value.strip()
+                found.setdefault(name.strip(), value.strip())
         if session.cookie_jar is not None:
             for name, morsel in session.cookie_jar.filter_cookies(
                 URL(cls._REFERER)
@@ -109,6 +134,9 @@ class NetEaseLogin:
             raise RuntimeError("网易云登录接口返回了无法解析的内容") from exc
         if not isinstance(body, dict):
             raise RuntimeError("网易云登录接口返回了无效响应")
+        # 保留原始文本：部分服务端在成功时把凭证放在非标准字段里，
+        # 轮询阶段可用正则兜底判定「已扫码确认」。
+        body.setdefault("__raw_text", text)
         return body, headers
 
     async def start(
@@ -178,10 +206,24 @@ class NetEaseLogin:
                 if code == "800":
                     await on_message("网易云音乐二维码已过期，请重新登录")
                     return
-                if code == "803":
+                raw_text = str(body.get("__raw_text") or "")
+                # 成功判定：标准 803，或响应里直接带出了 MUSIC_U（部分服务端
+                # 用其它 code 但已下发凭证），两者都要当作扫码确认成功。
+                confirmed = code == "803" or bool(_MUSIC_U_RE.search(raw_text))
+                if confirmed:
                     cookies = self._collect_cookies(session, headers, body)
+                    nickname = str(body.get("nickname") or "").strip()
                     if not cookies.get("MUSIC_U"):
-                        raise RuntimeError("网易云登录成功但未取得 MUSIC_U")
+                        # 扫码已确认但接口没给出凭证：明确告知用户，不再用笼统的
+                        # 「登录失败」掩盖已扫码的事实，避免误判为没扫上。
+                        logger.warning(
+                            "[music] NetEase scan confirmed (803) but no MUSIC_U in response"
+                        )
+                        await on_message(
+                            "网易云音乐已扫码确认，但接口未返回登录凭证，"
+                            "请稍后重试；若反复失败，请手动复制 Cookie 填入配置。"
+                        )
+                        return
                     ordered: dict[str, str] = dict(_DEFAULT_COOKIES)
                     ordered.update(cookies)
                     cookie_string = "; ".join(
@@ -192,10 +234,11 @@ class NetEaseLogin:
                     )
                     self.config.players.netease.cookies = cookie_string
                     self.config.save_config()
-                    nickname = str(body.get("nickname") or "").strip()
                     suffix = f"昵称：{nickname}" if nickname else ""
+                    # 成功消息含「成功」二字，start_login 会据此自动启用平台
+                    # 并刷新凭据；务必保留该关键字。
                     await on_message(
-                        "网易云音乐登录成功，Cookie已写入配置。" + suffix
+                        "网易云音乐登录成功，Cookie已写入配置，已自动启用音源。" + suffix
                     )
                     return
                 await asyncio.sleep(2)

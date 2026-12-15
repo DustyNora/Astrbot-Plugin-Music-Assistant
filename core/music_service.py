@@ -773,7 +773,12 @@ class MusicService:
             if songs:
                 return player, songs
             problems.append(f"{player.platform.display_name} 没有返回推荐歌曲")
-        raise RuntimeError("；".join(problems) or "获取每日推荐失败")
+        detail = "；".join(problems) or "没有可用的已登录音源"
+        hint = (
+            "可用「点歌登录 平台名」扫码登录，"
+            "或用「每日推荐 平台名」指定单个音源"
+        )
+        raise RuntimeError(f"{detail}。{hint}")
 
     async def find_lyrics(
         self,

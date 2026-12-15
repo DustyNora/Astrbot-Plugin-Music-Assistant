@@ -16,7 +16,7 @@ FONT = "Verdana,Geneva,DejaVu Sans,sans-serif"
 CHAR_W = 6.6  # 11px Verdana 的平均字宽，够用即可
 
 BADGES = {
-    "version": ("Version", "0.2.0", "#007ec6"),
+    "version": ("Version", "0.2.1", "#007ec6"),
     "license": ("License", "AGPL-3.0", "#007ec6"),
     "python": ("Python", "3.10+", "#007ec6"),
     "astrbot": ("AstrBot", "4.29.4+", "#c9703a"),

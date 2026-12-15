@@ -773,6 +773,80 @@ class QQMusic(BaseMusicPlayer):
             song.audio_url = existing_audio_url
         return song
 
+    @classmethod
+    def _collect_song_items(cls, value: Any, found: list[dict[str, Any]], depth: int = 0) -> None:
+        """Recursively collect track-like dicts from a daily-recommend feed."""
+        if depth > 8:
+            return
+        if isinstance(value, list):
+            for item in value:
+                cls._collect_song_items(item, found, depth + 1)
+            return
+        if not isinstance(value, dict):
+            return
+        # 歌曲对象必有曲名与歌手/专辑字段；album 也有 mid，但没有 singer，
+        # 用这些特征区分，避免把专辑误当歌曲。
+        has_title = bool(value.get("name") or value.get("songname"))
+        has_singer = isinstance(value.get("singer"), list) or "songmid" in value
+        if has_title and has_singer and any(
+            key in value for key in ("mid", "songmid", "songMid")
+        ):
+            found.append(value)
+            return
+        for key, item in value.items():
+            if isinstance(item, (dict, list)):
+                cls._collect_song_items(item, found, depth + 1)
+
+    async def daily_songs(self, limit: int = 30) -> list[Song]:
+        """Fetch the logged-in account's daily 30 recommendations."""
+        uin = self._uin()
+        cookie = self._get_cookie()
+        if not uin or not cookie:
+            raise RuntimeError(
+                "未登录 QQ 音乐，请先在配置中填写 Cookie（含 qm_keyst）与 QQ 号"
+            )
+        body = {
+            "comm": {
+                "ct": "24", "cv": "4747474", "format": "json",
+                "platform": "yqq.json", "uin": uin,
+            },
+            "req": {
+                "module": "music.musicRecommend.RecommendFeed",
+                "method": "get_recommend_feed",
+                "param": {
+                    "direction": 0, "page": 1,
+                    "v_cache": [], "v_uniq": [], "s_num": 0,
+                },
+            },
+        }
+        data = await self._post_musicu(body, cookie)
+        response = data.get("req") if isinstance(data, dict) else None
+        if isinstance(response, dict) and response.get("code") not in (0, None):
+            raise RuntimeError(
+                f"QQ 音乐每日推荐接口返回 code={response.get('code')}"
+                "（登录态可能已过期，请重新扫码登录）"
+            )
+        found: list[dict[str, Any]] = []
+        self._collect_song_items(response.get("data") if isinstance(response, dict) else data, found)
+        songs: list[Song] = []
+        seen: set[str] = set()
+        for item in found:
+            song = self._song_from_item(item)
+            if song is None:
+                continue
+            key = str(song.note or song.id)
+            if key in seen:
+                continue
+            seen.add(key)
+            songs.append(song)
+            if len(songs) >= limit:
+                break
+        if not songs:
+            raise RuntimeError(
+                "QQ 音乐每日推荐没有返回可播放歌曲（可能需要重新登录）"
+            )
+        return songs
+
     async def user_playlists(self, limit: int = 50) -> list[Playlist]:
         """List playlists owned by the logged-in QQ Music account."""
         uin = self._uin()

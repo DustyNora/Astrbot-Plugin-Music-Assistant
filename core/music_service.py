@@ -185,6 +185,13 @@ class MusicService:
 
         async def handle_message(message: str) -> None:
             if "成功" in message:
+                # 登录成功要真正可用：provider 已把凭据写入配置，这里同时启用
+                # 对应官方音源并实例化播放器，否则平台仍停在默认关闭状态，
+                # 「每日推荐 / 我的歌单」会把已登录账号误判为未登录。
+                try:
+                    await self.set_player_enabled(name, True)
+                except Exception:  # noqa: BLE001 - 启用失败不能吞掉登录成功消息
+                    logger.exception(f"Failed to enable music source after login: {name}")
                 self.refresh_credentials()
             await on_message(message)
 
@@ -675,13 +682,15 @@ class MusicService:
                 raise ValueError(f"音源「{platform}」不可用")
             if not player.is_logged_in():
                 raise ValueError(
-                    f"{player.platform.display_name} 尚未登录，请先在配置中填写 Cookie"
+                    f"{player.platform.display_name} 尚未登录；发送「点歌登录 "
+                    f"{player.platform.display_name}」扫码登录，或在配置中填写 Cookie"
                 )
             return [player]
         players = self.logged_in_players()
         if not players:
             raise ValueError(
-                "没有已登录的音源；请先在配置的「官方音源」里填写 Cookie"
+                "没有已登录的音源；发送「点歌登录 平台名」扫码登录，"
+                "或在配置中填写 Cookie"
             )
         return players
 

@@ -99,6 +99,13 @@ class KuGouLogin:
                 raise RuntimeError("KuGou login API returned an invalid response")
             return body
 
+    def is_configured(self) -> bool:
+        """Whether stored cookies contain KuGou token and user id."""
+        values = self._cookie_values(
+            self.config.players.kugou.cookies or ""
+        )
+        return bool(values.get("token") and values.get("userid"))
+
     async def start(
         self,
         on_qr: Callable[[bytes], Awaitable[None]],

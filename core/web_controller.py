@@ -18,6 +18,7 @@ from .music_service import MusicService
 from .source_probe import SourceProbe
 from .font_downloader import check_font, download_full_font
 from .voice_env import check_pilk, install_pilk
+from .node_env import check_node, install_node
 
 QUALITY_LABELS: dict[str, str] = {
     "standard": "128kbps",
@@ -54,10 +55,12 @@ class WebController:
         self._lx_probe = SourceProbe(getattr(cfg, "data_dir", None))
         self._lx_probe_task: asyncio.Task | None = None
         self._login_states: dict[str, dict[str, str | None]] = {}
-        self._login_locks = {
-            "qqmusic": asyncio.Lock(),
-            "kugou": asyncio.Lock(),
-        }
+        provider_names = (
+            music_service.login_provider_names()
+            if hasattr(music_service, "login_provider_names")
+            else ("qqmusic", "kugou")
+        )
+        self._login_locks = {name: asyncio.Lock() for name in provider_names}
         self._voice_install_lock = asyncio.Lock()
         routes = [
             ("/sources", self.list_sources, ["GET"], "List enabled music sources"),
@@ -465,22 +468,13 @@ class WebController:
         """
         providers = []
         configured_players = set(self.cfg.players.keys())
-        for name, display_name in (
-            ("qqmusic", "QQ Music"),
-            ("kugou", "KuGou Music"),
-        ):
+        for name, display_name in self.music_service.login_provider_list():
             if name not in configured_players:
                 continue
             player_config = getattr(self.cfg.players, name)
             if not getattr(player_config, "enable", True):
                 continue
-            cookies = player_config.cookies or ""
-            configured = (
-                bool(player_config.uin)
-                and ("qqmusic_key=" in cookies or "qm_keyst=" in cookies)
-                if name == "qqmusic"
-                else "token=" in cookies and "userid=" in cookies
-            )
+            configured = self.music_service.login_provider_configured(name)
             state = self._login_states.get(name, {})
             status = state.get("status") or "idle"
             providers.append(
@@ -1400,6 +1394,7 @@ class WebController:
             {
                 "pilk": check_pilk(),
                 "font": check_font(self.cfg.font_path),
+                "node": await check_node(),
                 "ffmpeg": {
                     "found": bool(ffmpeg_path),
                     "path": ffmpeg_path,
@@ -1415,18 +1410,22 @@ class WebController:
     async def console_voice_install(self):
         """Install one voice dependency on demand.
 
-        Body: ``{"target": "pilk" | "ffmpeg" | "font", "force": bool}``. Installs are
+        Body: ``{"target": "pilk" | "ffmpeg" | "font" | "node", "force": bool}``. Installs are
         serialized so double-clicks cannot start two downloads.
         """
         payload = await request.json(default={})
         target = payload.get("target") if isinstance(payload, dict) else None
         force = bool(payload.get("force")) if isinstance(payload, dict) else False
-        if target not in ("pilk", "ffmpeg", "font"):
-            return error_response("target must be 'pilk', 'ffmpeg' or 'font'")
+        if target not in ("pilk", "ffmpeg", "font", "node"):
+            return error_response("target must be 'pilk', 'ffmpeg', 'font' or 'node'")
 
         async with self._voice_install_lock:
             if target == "pilk":
                 result = await install_pilk()
+                return json_response({"ok": result["ok"], "message": result["message"], "target": target})
+
+            if target == "node":
+                result = await install_node(self.cfg.data_dir, force=force)
                 return json_response({"ok": result["ok"], "message": result["message"], "target": target})
 
             if target == "font":

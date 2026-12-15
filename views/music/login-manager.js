@@ -1,5 +1,13 @@
 import { bridge } from "./api.js";
 
+const PROVIDER_NAME_KEYS = {
+  netease: "neteaseMusic",
+  qqmusic: "qqMusic",
+  kugou: "kugouMusic",
+  kuwo: "kuwoMusic",
+  bilibili: "bilibiliMusic",
+};
+
 export function createLoginManager({ dialog, dialogBody, t, toast, showDialog }) {
   let pollTimer;
 
@@ -49,7 +57,8 @@ export function createLoginManager({ dialog, dialogBody, t, toast, showDialog })
       const header = document.createElement("header");
       const name = document.createElement("strong");
       name.textContent = t(
-        provider.name === "qqmusic" ? "qqmusicName" : "kugouName",
+        PROVIDER_NAME_KEYS[provider.name] || "",
+        provider.display_name || provider.name,
       );
       const badge = document.createElement("span");
       badge.className = `login-badge${provider.configured ? " configured" : ""}`;

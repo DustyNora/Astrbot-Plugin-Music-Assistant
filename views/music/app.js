@@ -361,7 +361,13 @@ function voiceEnvPanel() {
   const ffmpeg = env.ffmpeg || {};
   const pilk = env.pilk || {};
   const font = env.font || {};
+  const node = env.node || {};
   const installing = state.voiceInstalling;
+  const nodeSub = node.ok
+    ? `${t("nodeReady", "v{v} · LX 音源可用").replace("{v}", node.version || "")}`
+    : node.permission === false && node.ok
+      ? t("nodeOld", "版本过低，LX 音源需要 v20+")
+      : t("nodeMissing", "未找到 v20+，LX 内置音源无法运行");
   const ffmpegSub = ffmpeg.found
     ? `${ffmpeg.path}${ffmpeg.amr ? "" : " · " + t("noAmr", "缺 AMR 编码器")}`
     : t("ffmpegMissing", "未找到，语音条转码不可用");
@@ -418,6 +424,19 @@ function voiceEnvPanel() {
       installLabel: installing === "font"
         ? t("downloading", "下载中…")
         : t("downloadFull", "下载完整字体"),
+    }) +
+    voiceEnvRow({
+      ok: !!(node.ok && node.permission !== false),
+      title: "Node.js",
+      sub: nodeSub,
+      installing: installing === "node",
+      target: "node",
+      hideButton: !!(node.ok && node.permission !== false),
+      installLabel: installing === "node"
+        ? t("installing", "安装中…")
+        : node.ok
+          ? t("reinstall", "重装")
+          : t("install", "安装"),
     });
   return `<section class="panel">${head}<div class="panel-body"><div class="g-list">${rows}</div></div></section>`;
 }

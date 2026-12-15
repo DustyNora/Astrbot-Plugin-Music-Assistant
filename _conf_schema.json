@@ -23,35 +23,25 @@
         "options": [
           "qixuan_45d10645f1",
           "hyw_1_3_1",
-          "helloworld_260925",
           "qdy",
           "xinghai",
           "feichangdao",
-          "changqing",
           "xinglan",
           "jiexiang",
           "qingliang",
-          "huanyin",
           "huibq",
-          "huibi",
-          "molan",
           "none"
         ],
         "labels": [
           "栖弦 Dev 多平台音源（LX 运行时）",
           "HYWmusic 公益版 v1.3.1",
-          "HelloWorld 音源 260925",
           "全豆要聚合音源 v9.3",
           "星海音乐源 v3.2.22",
           "非常刀聚合音源 v5",
-          "长青SVIP 音源 v1.3.0",
           "星澜聚合音源 v4.0.2",
           "杰翔聚合音源 v2.3.0",
           "轻量音源 v2.1.0",
-          "幻音音源 v3",
           "Huibq 音源 v1.2.0",
-          "回避聚合 V0.0.1",
-          "墨澜音乐源 v2.3.5",
           "不使用内置音源"
         ],
         "default": "qixuan_45d10645f1"
@@ -106,13 +96,13 @@
       },
       "script_order": {
         "description": "跨脚本顺序",
-        "hint": "所有子平台都失败后，依次尝试的内置脚本 ID，逗号分隔（如 huibi,molan,hyw_1_3_1）。留空表示不跨脚本。",
+        "hint": "所有子平台都失败后，依次尝试的内置音源 ID，逗号分隔（如 qdy,qingliang）。留空表示不跨脚本。",
         "type": "text",
         "default": ""
       },
       "platform_sources": {
         "description": "各平台指定音源",
-        "hint": "为子平台指定优先脚本，格式 平台=脚本，逗号分隔（如 wy=huibi,tx=molan）；跨平台到该平台时优先用指定脚本解析。",
+        "hint": "为子平台指定优先音源，格式 平台=音源ID，逗号分隔（如 wy=qdy,tx=qdy）；跨平台到该平台时优先用指定音源解析。",
         "type": "text",
         "default": ""
       },

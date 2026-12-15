@@ -199,9 +199,11 @@ lx.send(lx.EVENT_NAMES.inited, {
 
 
 @pytest.mark.asyncio
-async def test_runtime_returns_none_without_node():
+async def test_runtime_returns_none_without_node(monkeypatch):
+    from core import node_env
+
     runner = LxRuntimeRunner()
-    runner._node = None
+    monkeypatch.setattr(node_env, "find_node", lambda: None)
 
     async def request_handler(url: str, options: dict):
         raise AssertionError("no process should start")
@@ -274,6 +276,41 @@ async def test_qixuan_profile_script_is_cached_and_music_info_is_lx_compatible(t
     assert info["title"] == "测试歌曲"
     assert info["artist"] == info["singer"] == "测试歌手"
     assert {item["type"] for item in info["types"]} >= {"128k", "320k", "flac"}
+
+
+def test_runtime_music_info_omits_empty_ids_for_nullish_fallback(tmp_path):
+    """LX 脚本用 `hash ?? songmid ?? id` 取 ID，空串会被误当成有效值。
+
+    对网易云歌曲，hash/copyrightId 不可用时应省略字段，让脚本回退到 songmid/id，
+    而不是写入 "" 触发「无法获取歌曲ID」。
+    """
+    player = LxMusic(_player_config(tmp_path, "qixuan_45d10645f1"))
+    song = Song(
+        id="29743675",
+        source="lx",
+        name="晴天",
+        artists="周杰伦",
+        source_params={"platform": "wy", "songId": "29743675"},
+    )
+    info = player._runtime_music_info(
+        song, "wy", "128k", {"platform": "wy", "songId": "29743675"}
+    )
+    assert info["id"] == "29743675"
+    assert info["songId"] == "29743675"
+    # 空 ID 字段必须省略，绝不能是 ""
+    for key in ("hash", "copyrightId", "songmid", "mid"):
+        assert key not in info or str(info[key]).strip(), f"{key} 不应为空串"
+    # 酷狗歌曲有 hash 时应正常写入
+    kg_song = Song(
+        id="hash-abc",
+        source="lx",
+        name="歌",
+        source_params={"platform": "kg", "hash": "hash-abc"},
+    )
+    kg_info = player._runtime_music_info(
+        kg_song, "kg", "320k", {"platform": "kg", "hash": "hash-abc"}
+    )
+    assert kg_info["hash"] == "hash-abc"
 
 
 @pytest.mark.asyncio

@@ -56,9 +56,17 @@ async def test_voice_env_reports_dependencies(tmp_path: Path, monkeypatch) -> No
         web_controller, "check_pilk", lambda: {"ok": False, "version": ""}
     )
 
+    async def _fake_node():
+        return {"ok": True, "path": "/usr/bin/node", "version": "22.11.0", "permission": True}
+
+    monkeypatch.setattr(web_controller, "check_node", _fake_node)
+
     response = await controller.console_voice_env()
     payload = response["payload"]
 
+    assert payload["node"] == {
+        "ok": True, "path": "/usr/bin/node", "version": "22.11.0", "permission": True
+    }
     assert payload["pilk"] == {"ok": False, "version": ""}
     assert payload["font"] == {"ok": False, "size_mb": 0.0, "full": False}
     assert payload["ffmpeg"] == {

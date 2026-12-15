@@ -9,8 +9,11 @@ from astrbot.api import logger
 from .config import PluginConfig
 from .model import Playlist, Song
 from .music_store import MusicStore
-from .platform import BaseMusicPlayer, KuGouMusic, QQMusic
+from .platform import BaseMusicPlayer, BilibiliMusic, KuGouMusic, KuwoMusic, NetEaseMusic, QQMusic
+from .platform.bilibili_login import BilibiliLogin
 from .platform.kugou.kugou_login import KuGouLogin
+from .platform.kuwo_login import KuwoLogin
+from .platform.netease_login import NetEaseLogin
 from .platform.qqmusic.qqmusic_login import QQMusicLogin
 from .telemetry import Telemetry
 
@@ -46,6 +49,10 @@ class MusicService:
         self.telemetry = Telemetry()
         self.players: list[BaseMusicPlayer] = []
         self._login_providers = {
+            NetEaseMusic.platform.name: (
+                NetEaseMusic.platform.display_name,
+                NetEaseLogin(config),
+            ),
             QQMusic.platform.name: (
                 QQMusic.platform.display_name,
                 QQMusicLogin(config),
@@ -54,7 +61,47 @@ class MusicService:
                 KuGouMusic.platform.display_name,
                 KuGouLogin(config),
             ),
+            KuwoMusic.platform.name: (
+                KuwoMusic.platform.display_name,
+                KuwoLogin(config),
+            ),
+            BilibiliMusic.platform.name: (
+                BilibiliMusic.platform.display_name,
+                BilibiliLogin(config),
+            ),
         }
+
+    def login_provider_list(self) -> list[tuple[str, str]]:
+        """Return ``(platform, display_name)`` for every QR login provider."""
+        return [
+            (name, display_name)
+            for name, (display_name, _) in self._login_providers.items()
+        ]
+
+    def login_provider_names(self) -> list[str]:
+        """Return platform identifiers that support QR login."""
+        return list(self._login_providers)
+
+    def login_provider_configured(self, name: str) -> bool:
+        """Whether a login provider already stores usable credentials."""
+        provider = self._login_providers.get(name)
+        if not provider:
+            return False
+        checker = getattr(provider[1], "is_configured", None)
+        return bool(checker()) if callable(checker) else False
+
+    def refresh_credentials(self) -> None:
+        """Reload cached platform credentials after a QR login succeeds."""
+        for player in self.players:
+            refresher = getattr(player, "refresh_credentials", None)
+            if not callable(refresher):
+                continue
+            try:
+                refresher()
+            except Exception:
+                logger.exception(
+                    f"Failed to refresh credentials for {player.platform.name}"
+                )
 
     async def initialize(self) -> None:
         """Instantiate enabled sources once and clean up partial initialization.
@@ -135,8 +182,14 @@ class MusicService:
         display_name, login = self._login_providers[name]
         if name not in self.cfg.players.keys():
             raise ValueError(f"音源尚未配置：{display_name}")
+
+        async def handle_message(message: str) -> None:
+            if "成功" in message:
+                self.refresh_credentials()
+            await on_message(message)
+
         try:
-            await login.start(on_qr, on_message)
+            await login.start(on_qr, handle_message)
         except Exception as exc:
             self.telemetry.record("login", ok=False, platform=name, detail=str(exc))
             raise

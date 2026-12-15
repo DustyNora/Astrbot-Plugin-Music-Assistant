@@ -172,6 +172,10 @@ class BilibiliMusic(BaseMusicPlayer):
     def is_logged_in(self) -> bool:
         return bool(self._cookies.get("SESSDATA"))
 
+    def refresh_credentials(self) -> None:
+        self._cookies = self.parse_cookies(self.platform_cfg.cookies)
+        self._buvid = None
+
     def _cookie_header(self) -> str:
         parts = [f"{k}={v}" for k, v in self._cookies.items()]
         if self._buvid:

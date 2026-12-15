@@ -709,22 +709,33 @@ class LxMusic(BaseMusicPlayer):
         type_map = {item: {"size": ""} for item in qualities}
         info: dict[str, Any] = {
             **identifiers,
-            "id": str(preferred_id or ""),
-            "songId": str(identifiers.get("songId") or preferred_id or ""),
-            "songmid": str(songmid or ""),
-            "mid": str(songmid or ""),
-            "hash": str(identifiers.get("hash") or ""),
-            "copyrightId": str(identifiers.get("copyrightId") or ""),
             "title": song.name or "",
             "name": song.name or "",
             "artist": song.artists or "",
             "singer": song.artists or "",
-            "albumName": str(identifiers.get("albumName") or ""),
             "source": platform,
             "type": quality,
             "types": [{"type": item, "size": ""} for item in qualities],
             "_types": type_map,
         }
+        # LX 脚本常用 `musicInfo.hash ?? musicInfo.songmid ?? musicInfo.id`
+        # 取歌曲 ID；空字符串不是 nullish，`??` 会命中它并误判为「无歌曲ID」。
+        # 因此只写入真正有值的标识字段，让脚本自然回退到下一个可用 ID。
+        id_fields = {
+            "id": preferred_id,
+            "songId": identifiers.get("songId") or preferred_id,
+            "songmid": songmid,
+            "mid": songmid,
+            "hash": identifiers.get("hash"),
+            "copyrightId": identifiers.get("copyrightId"),
+        }
+        for key, value in id_fields.items():
+            text = str(value or "").strip()
+            if text:
+                info[key] = text
+        album = str(identifiers.get("albumName") or "").strip()
+        if album:
+            info["albumName"] = album
         if song.duration:
             info["duration"] = max(0, int(song.duration // 1000))
         return info

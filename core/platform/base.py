@@ -148,6 +148,10 @@ class BaseMusicPlayer(ABC):
         """
         return False
 
+    def refresh_credentials(self) -> None:
+        """Reload cached credentials after a QR login updates the config."""
+        return None
+
     async def user_playlists(self, limit: int = 50) -> list[Playlist]:
         """List playlists owned by the configured account.
 

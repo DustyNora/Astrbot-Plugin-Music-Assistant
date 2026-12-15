@@ -653,6 +653,8 @@ def test_builtin_options_lists_all_profiles(tmp_path: Path):
     assert "qdy" in ids
     assert "xinghai" in ids
     assert "hyw_1_3_1" in ids
+    assert "huibi" not in ids  # 失效音源已移除
+    assert "molan" not in ids
     active = [item for item in options if item["active"]]
     assert [item["id"] for item in active] == ["qdy"]
     assert all(item.get("name") for item in options)
@@ -812,14 +814,14 @@ def test_fallback_settings_reads_custom_orders(tmp_path: Path):
     cfg = _lx_config(tmp_path, "qdy")
     cfg.lx_settings = SimpleNamespace(
         platform_order="tx,wy,kg",
-        script_order="huibi,molan",
-        platform_sources="wy=huibi,tx=molan",
+        script_order="qingliang,xinghai",
+        platform_sources="wy=qingliang,tx=xinghai",
     )
     player = LxMusic(cfg)
     platforms, scripts, sources = player._fallback_settings()
     assert platforms[:3] == ["tx", "wy", "kg"]
-    assert scripts == ["huibi", "molan"]
-    assert sources == {"wy": "huibi", "tx": "molan"}
+    assert scripts == ["qingliang", "xinghai"]
+    assert sources == {"wy": "qingliang", "tx": "xinghai"}
 
 
 def test_fallback_settings_defaults_without_config(tmp_path: Path):
@@ -837,12 +839,12 @@ def test_ordered_scripts_puts_current_first_and_dedupes(tmp_path: Path):
     cfg = _lx_config(tmp_path, "qdy")
     player = LxMusic(cfg)
     scripts = player._ordered_scripts(
-        ["qdy", "huibi", "molan", "huibi"], {"wy": "molan", "tx": "hyw_1_3_1"}
+        ["qdy", "qingliang", "xinghai", "qingliang"], {"wy": "xinghai", "tx": "hyw_1_3_1"}
     )
     assert scripts[0] == ""  # 当前音源轮
     assert "qdy" not in scripts  # 当前脚本不重复切
-    assert scripts.count("huibi") == 1
-    assert "molan" in scripts and "hyw_1_3_1" in scripts  # 平台指定的脚本也加入
+    assert scripts.count("qingliang") == 1
+    assert "xinghai" in scripts and "hyw_1_3_1" in scripts  # 平台指定的脚本也加入
 
 
 @pytest.mark.asyncio
@@ -851,8 +853,8 @@ async def test_script_context_restores_subscription(tmp_path: Path):
     cfg = _lx_config(tmp_path, "qdy")
     player = LxMusic(cfg)
     player._subscription = {"name": "current", "api_base": "https://current"}
-    async with player._script_context("molan"):
-        assert player._subscription["name"] == "墨澜音乐源 v2.3.5"
+    async with player._script_context("xinghai"):
+        assert player._subscription["name"] == "星海音乐源 v3.2.22"
     assert player._subscription["name"] == "current"
 
 
@@ -861,7 +863,7 @@ async def test_fetch_extra_cross_script_retries_until_success(tmp_path: Path, mo
     """当前音源解析失败后，跨脚本轮继续解析，成功即返回。"""
     cfg = _lx_config(tmp_path, "qdy")
     cfg.lx_settings = SimpleNamespace(
-        platform_order="wy", script_order="huibi", platform_sources=""
+        platform_order="wy", script_order="qingliang", platform_sources=""
     )
     player = LxMusic(cfg)
     song = Song(

@@ -51,6 +51,15 @@ class KuGouMusic(BaseMusicPlayer):
         values = self.parse_cookies(self.platform_cfg.cookies)
         return bool(values.get("token") and values.get("userid"))
 
+    def refresh_credentials(self) -> None:
+        configured = self.parse_cookies(self.platform_cfg.cookies or "")
+        self._cookies = configured
+        if configured.get("dfid"):
+            self._dfid = configured["dfid"]
+        configured_mid = configured.get("KUGOU_API_MID") or configured.get("mid")
+        if configured_mid and configured_mid.isdigit():
+            self._mid = configured_mid
+
     async def _request_kugou(
         self,
         url: str,

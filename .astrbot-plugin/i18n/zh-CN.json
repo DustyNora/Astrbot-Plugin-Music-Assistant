@@ -295,6 +295,9 @@
       "fontSubset": "常用字子集{v}，生僻字显示为空白",
       "fontFull": "完整字库{v}，生僻字全覆盖",
       "downloadFull": "下载完整字体",
+      "nodeReady": "v{v} · LX 音源可用",
+      "nodeOld": "版本过低，LX 音源需要 v20+",
+      "nodeMissing": "未找到 v20+，LX 内置音源无法运行",
       "downloading": "下载中…",
       "configNotice": "发送、点歌、换源与平台配置统一在 AstrBot 插件配置面板中维护；修改后回到这里点「重载音源」即可生效。"
     }

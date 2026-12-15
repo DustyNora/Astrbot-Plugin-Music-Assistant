@@ -191,6 +191,14 @@ class QQMusicLogin:
         result_cookies["guid"] = hashlib.sha256(qrsig.encode()).hexdigest()[:32]
         return result_cookies, str(req0.get("code", ""))
 
+    def is_configured(self) -> bool:
+        """Whether stored cookies contain QQ Music login credentials."""
+        player = self.config.players.qqmusic
+        cookies = str(player.cookies or "")
+        return bool(player.uin) and (
+            "qqmusic_key=" in cookies or "qm_keyst=" in cookies
+        )
+
     async def start(
         self,
         on_qr: Callable[[bytes], Awaitable[None]],

@@ -96,6 +96,10 @@ class NetEaseMusic(BaseMusicPlayer):
     def is_logged_in(self) -> bool:
         return bool(self._cookies.get("MUSIC_U"))
 
+    def refresh_credentials(self) -> None:
+        self._cookies = self.parse_cookies(self.platform_cfg.cookies)
+        self._profile = None
+
     @property
     def _csrf(self) -> str:
         return self._cookies.get("__csrf", "")

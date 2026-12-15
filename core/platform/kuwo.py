@@ -58,6 +58,12 @@ class KuwoMusic(BaseMusicPlayer):
     COVER_BASE_URL = "http://img1.kwcdn.kuwo.cn/star/albumcover/"
     MUSICRID_PATTERN = re.compile(r"(?:MUSIC_)?(?P<id>\d+)$", re.IGNORECASE)
 
+    def is_logged_in(self) -> bool:
+        cookies = self.parse_cookies(self.platform_cfg.cookies or "")
+        return bool(
+            cookies.get("token") and (cookies.get("userid") or cookies.get("uid"))
+        )
+
     async def fetch_songs(
         self,
         keyword: str,

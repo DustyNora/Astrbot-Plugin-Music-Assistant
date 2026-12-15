@@ -13,7 +13,6 @@ import ipaddress
 import json
 import os
 import re
-import shutil
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -188,14 +187,20 @@ class LxRuntimeRunner:
 
     def __init__(self, bridge_path: Path | None = None) -> None:
         self.bridge_path = bridge_path or Path(__file__).with_name("lx_runtime_bridge.js")
-        self._node = shutil.which("node") or shutil.which("nodejs")
         self._warned_unavailable = False
         self._rate_limited_until: dict[str, float] = {}
 
     @property
+    def node_path(self) -> str | None:
+        """Locate Node at call time so a managed one-click install is picked up."""
+        from .node_env import find_node
+
+        return find_node()
+
+    @property
     def available(self) -> bool:
         """Whether the host has Node.js and the bridge file is present."""
-        return bool(self._node and self.bridge_path.is_file())
+        return bool(self.node_path and self.bridge_path.is_file())
 
     async def resolve(
         self,
@@ -285,9 +290,12 @@ class LxRuntimeRunner:
             if key.upper() in {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"}
         }
         bridge = str(self.bridge_path.resolve())
+        node_path = self.node_path
+        if not node_path:
+            return None
         try:
             process = await asyncio.create_subprocess_exec(
-                self._node,
+                node_path,
                 "--permission",
                 f"--allow-fs-read={bridge}",
                 bridge,

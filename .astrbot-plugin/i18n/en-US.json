@@ -295,6 +295,9 @@
       "fontSubset": "Common subset{v}, rare glyphs render blank",
       "fontFull": "Full glyph library{v}, full coverage",
       "downloadFull": "Download Full Font",
+      "nodeReady": "v{v} · LX sources ready",
+      "nodeOld": "Too old, LX sources need v20+",
+      "nodeMissing": "No v20+ found, built-in LX sources will not run",
       "downloading": "Downloading…",
       "configNotice": "Delivery, search, fallback and platform settings live in the AstrBot plugin config panel; reload sources here after saving."
     }

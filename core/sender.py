@@ -1212,6 +1212,9 @@ class MusicSender:
                 cover=cover,
                 comment=comment,
                 quality=str(song.quality or ""),
+                background=getattr(
+                    self.cfg.send_config, "lyrics_background", "dynamic"
+                ),
             )
             await event.send(MessageChain(chain=[Image.fromBytes(image)]))
             return True

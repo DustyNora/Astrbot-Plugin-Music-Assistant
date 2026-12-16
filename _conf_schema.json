@@ -262,6 +262,20 @@
         "type": "bool",
         "default": false
       },
+      "lyrics_background": {
+        "description": "歌词卡片背景",
+        "hint": "动态取色按封面主色生成柔和渐变；封面模糊把封面放大虚化作背景，没有封面时回退动态取色。",
+        "type": "string",
+        "options": [
+          "dynamic",
+          "blur"
+        ],
+        "labels": [
+          "动态取色",
+          "封面模糊"
+        ],
+        "default": "dynamic"
+      },
       "ark_key": {
         "description": "签名卡片 API key",
         "hint": "签名卡片由第三方服务生成，默认对接 https://apii.xianyuw.cn，注册后取 key 填入；不用签名卡片可留空。",

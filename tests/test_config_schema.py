@@ -34,6 +34,7 @@ def test_schema_defaults_cover_every_field() -> None:
     assert cfg.search_config.song_limit == 5
     assert cfg.search_config.song_prefixes.strip()
     assert cfg.send_config.voice_format == "auto"
+    assert cfg.send_config.lyrics_background == "dynamic"
     assert cfg.lx_settings.quality == "flac"
 
 
@@ -85,3 +86,9 @@ def test_missing_prefix_key_falls_back_to_schema_default() -> None:
     routes = cfg.song_prefix_routes()
     assert routes[0] == ("点歌", None)
     assert ("网易点歌", "wy") in routes
+
+
+def test_lyrics_background_schema_options() -> None:
+    background = SCHEMA["send_config"]["items"]["lyrics_background"]
+    assert background["options"] == ["dynamic", "blur"]
+    assert background["default"] == "dynamic"

@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from .utils import (
     QUALITY_CHIP_LABELS,
@@ -34,6 +34,23 @@ _CREDIT_RE = re.compile(
 
 _JPEG_QUALITY = 90
 _MAX_LINES = 56
+
+# 歌词卡片背景模式：dynamic 按封面主色生成渐变，blur 把封面虚化作背景
+_BACKGROUND_MODE_ALIASES = {
+    "dynamic": "dynamic",
+    "color": "dynamic",
+    "动态取色": "dynamic",
+    "blur": "blur",
+    "cover_blur": "blur",
+    "cover": "blur",
+    "封面模糊": "blur",
+}
+
+
+def normalize_background_mode(mode: str | None) -> str:
+    """把配置里的背景模式归一到 dynamic / blur，未知值回退动态取色。"""
+    key = str(mode or "").strip().lower()
+    return _BACKGROUND_MODE_ALIASES.get(key, "dynamic")
 
 # 随包字体缺失时的兜底，优先用系统里的黑体
 _FALLBACK_FONTS = (
@@ -70,6 +87,9 @@ class LyricsTheme:
     meta_text: tuple[int, int, int] = (108, 114, 126)
     credit_text: tuple[int, int, int] = (126, 132, 143)
     divider: tuple[int, int, int] = (226, 229, 234)
+    background: str = "dynamic"
+    # 封面模糊背景的白色蒙层比例：保留封面色调，同时保证深色正文对比度
+    blur_scrim: float = 0.62
 
 
 @dataclass(slots=True)
@@ -217,6 +237,33 @@ class LyricsRenderer:
             (width, height), Image.Resampling.BILINEAR
         )
 
+    def _blur_background(
+        self, width: int, height: int, cover: Image.Image
+    ) -> Image.Image:
+        """把封面裁成卡片比例、模糊并蒙一层浅色，作为背景。
+
+        先缩小到 1/8 尺寸并在四周多留一圈再模糊，裁掉边缘后放大，
+        既能抹平边界暗边，又避免对大图做高斯模糊的高开销。
+        """
+        theme = self.theme
+        scale = 8
+        sw = max(24, round(width / scale))
+        sh = max(24, round(height / scale))
+        pad = max(4, round(min(sw, sh) * 0.12))
+        fitted = ImageOps.fit(
+            cover.convert("RGB"),
+            (sw + pad * 2, sh + pad * 2),
+            method=Image.Resampling.BILINEAR,
+            centering=(0.5, 0.5),
+        )
+        radius = max(4.0, min(sw, sh) * 0.12)
+        blurred = fitted.filter(ImageFilter.GaussianBlur(radius=radius))
+        blurred = blurred.crop((pad, pad, pad + sw, pad + sh)).resize(
+            (width, height), Image.Resampling.BICUBIC
+        )
+        scrim = Image.new("RGB", (width, height), (250, 251, 253))
+        return Image.blend(blurred, scrim, theme.blur_scrim)
+
     def _paste_cover(
         self, canvas: Image.Image, cover: Image.Image, box: tuple[int, int]
     ) -> None:
@@ -237,8 +284,13 @@ class LyricsRenderer:
 
     # ---------- 渲染 ----------
 
-    def render(self, content: LyricsContent) -> bytes:
+    def render(
+        self, content: LyricsContent, background: str | None = None
+    ) -> bytes:
         theme = self.theme
+        mode = normalize_background_mode(
+            background if background is not None else theme.background
+        )
         credits, body = content.credits, content.body
         if not credits and not body:
             raise ValueError("歌词内容为空")
@@ -315,7 +367,11 @@ class LyricsRenderer:
         )
 
         tint, accent, bottom = self._palette(content.cover)
-        img = self._background(theme.width, height, tint, bottom).convert("RGBA")
+        if mode == "blur" and content.cover is not None:
+            canvas = self._blur_background(theme.width, height, content.cover)
+        else:
+            canvas = self._background(theme.width, height, tint, bottom)
+        img = canvas.convert("RGBA")
         draw = ImageDraw.Draw(img)
 
         # 标题上方一条短强调条，颜色取自封面
@@ -424,6 +480,7 @@ class LyricsRenderer:
         cover: Image.Image | None = None,
         comment: str = "",
         quality: str = "",
+        background: str | None = None,
     ) -> bytes:
         """兼容旧调用方式的入口。"""
         credits, body = self.parse_lyrics(lyrics)
@@ -439,5 +496,6 @@ class LyricsRenderer:
                 body=body,
                 comment=comment,
                 quality=quality,
-            )
+            ),
+            background=background,
         )

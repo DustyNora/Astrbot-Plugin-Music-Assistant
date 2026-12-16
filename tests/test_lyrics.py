@@ -11,6 +11,7 @@ from core.lyrics_renderer import (
     LyricsContent,
     LyricsRenderer,
     LyricsTheme,
+    normalize_background_mode,
 )
 
 FONT = next(iter(sorted((Path(__file__).resolve().parents[1] / "fonts").glob("*.[ot]tf"))))
@@ -127,3 +128,59 @@ def test_render_merges_comment_into_card() -> None:
 
     with Image.open(io.BytesIO(no_comment)) as a, Image.open(io.BytesIO(with_comment)) as b:
         assert b.height > a.height  # 热评撑高了卡片
+
+
+def test_background_mode_normalization() -> None:
+    assert normalize_background_mode(None) == "dynamic"
+    assert normalize_background_mode("dynamic") == "dynamic"
+    assert normalize_background_mode("动态取色") == "dynamic"
+    assert normalize_background_mode("blur") == "blur"
+    assert normalize_background_mode("封面模糊") == "blur"
+    assert normalize_background_mode("unknown") == "dynamic"
+
+
+def test_render_blur_background_differs_and_stays_readable() -> None:
+    """封面模糊背景不是纯色渐变，且蒙层提亮后仍能保证深色正文可读。"""
+    import io
+
+    renderer = LyricsRenderer(FONT)
+    credits, body = LyricsRenderer.parse_lyrics(SAMPLE)
+    cover = Image.new("RGB", (160, 160), (18, 36, 72))
+    content = LyricsContent(
+        lyrics=SAMPLE, title="测试之歌", credits=credits, body=body, cover=cover
+    )
+    dynamic = renderer.render(content, background="dynamic")
+    blurred = renderer.render(content, background="blur")
+    assert dynamic[:2] == b"\xff\xd8"
+    assert blurred[:2] == b"\xff\xd8"
+    with Image.open(io.BytesIO(dynamic)) as a, Image.open(io.BytesIO(blurred)) as b:
+        assert b.size == a.size
+        point = (a.width - 4, 4)
+        assert a.getpixel(point) != b.getpixel(point)
+        assert sum(b.getpixel(point)) > 380
+
+
+def test_render_blur_without_cover_falls_back_to_dynamic() -> None:
+    import io
+
+    renderer = LyricsRenderer(FONT)
+    credits, body = LyricsRenderer.parse_lyrics(SAMPLE)
+    content = LyricsContent(lyrics=SAMPLE, title="测试之歌", credits=credits, body=body)
+    dynamic = renderer.render(content, background="dynamic")
+    blurred = renderer.render(content, background="blur")
+    with Image.open(io.BytesIO(dynamic)) as a, Image.open(io.BytesIO(blurred)) as b:
+        assert b.size == a.size
+        assert a.getpixel((4, 4)) == b.getpixel((4, 4))
+
+
+def test_draw_lyrics_accepts_background_mode() -> None:
+    renderer = LyricsRenderer(FONT)
+    cover = Image.new("RGB", (160, 160), (120, 60, 40))
+    data = renderer.draw_lyrics(
+        SAMPLE,
+        title="测试之歌",
+        artist="示例歌手",
+        cover=cover,
+        background="blur",
+    )
+    assert data[:2] == b"\xff\xd8"

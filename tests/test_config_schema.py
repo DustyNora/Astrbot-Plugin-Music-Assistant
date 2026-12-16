@@ -92,3 +92,15 @@ def test_lyrics_background_schema_options() -> None:
     background = SCHEMA["send_config"]["items"]["lyrics_background"]
     assert background["options"] == ["dynamic", "blur"]
     assert background["default"] == "dynamic"
+
+
+def test_lyrics_card_ratio_schema_options() -> None:
+    ratio = SCHEMA["send_config"]["items"]["lyrics_card_ratio"]
+    assert ratio["options"] == ["auto", "portrait", "square", "landscape", "wide"]
+    assert ratio["default"] == "auto"
+
+
+def test_lyrics_card_show_lyrics_schema_default() -> None:
+    show = SCHEMA["send_config"]["items"]["lyrics_card_show_lyrics"]
+    assert show["type"] == "bool"
+    assert show["default"] is True

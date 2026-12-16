@@ -306,6 +306,32 @@
         ],
         "default": "dynamic"
       },
+      "lyrics_card_ratio": {
+        "description": "歌曲卡片比例",
+        "hint": "智能：有歌词用竖图、没歌词用横图；也可固定成竖图3:4/方图1:1/横图4:3/宽图16:9。",
+        "type": "string",
+        "options": [
+          "auto",
+          "portrait",
+          "square",
+          "landscape",
+          "wide"
+        ],
+        "labels": [
+          "智能（有词竖图/无词横图）",
+          "竖图 3:4",
+          "方图 1:1",
+          "横图 4:3",
+          "宽图 16:9"
+        ],
+        "default": "auto"
+      },
+      "lyrics_card_show_lyrics": {
+        "description": "卡片内显示歌词",
+        "hint": "关闭后卡片只展示歌曲信息与热评，配合智能比例会自动用横图；不影响是否发歌词图。",
+        "type": "bool",
+        "default": true
+      },
       "ark_key": {
         "description": "签名卡片 API key",
         "hint": "签名卡片由第三方服务生成，默认对接 https://apii.xianyuw.cn，注册后取 key 填入；不用签名卡片可留空。",

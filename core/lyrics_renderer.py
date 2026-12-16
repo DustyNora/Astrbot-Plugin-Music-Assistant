@@ -1,8 +1,9 @@
-"""歌词卡片渲染。
+"""Apple Music 风格歌曲卡片渲染。
 
-把 LRC 歌词渲染成一张适合在聊天里直接看的卡片：封面 + 歌名 + 歌手 + 正文。
-正文左对齐、按宽度折行，作词/作曲这类信息单独降级成小字，LRC 的
-``[ti:]`` / ``[ar:]`` / ``[by:]`` 等标记一律丢弃。
+把歌曲信息、可选歌词与热评渲染成一张适合在聊天里直接看的卡片。
+支持 3:4 竖图 / 1:1 方图 / 4:3 横图 / 16:9 宽图四种比例，以及 auto
+智能比例（有歌词走竖图、没歌词走横图）。背景保留 dynamic（封面取色
+渐变）与 blur（封面模糊）两种模式，统一为深色沉浸呈现。
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from .utils import (
     dominant_color,
     draw_quality_chip,
     quality_chip_size,
-    tint_from,
 )
 
 # [ti:歌名] / [ar:歌手] / [offset:0] —— 元信息标记，正文里不该出现
@@ -33,9 +33,9 @@ _CREDIT_RE = re.compile(
 )
 
 _JPEG_QUALITY = 90
-_MAX_LINES = 56
+_MAX_LINES = 44
 
-# 歌词卡片背景模式：dynamic 按封面主色生成渐变，blur 把封面虚化作背景
+# 背景模式：dynamic 按封面主色生成渐变，blur 把封面虚化作背景
 _BACKGROUND_MODE_ALIASES = {
     "dynamic": "dynamic",
     "color": "dynamic",
@@ -46,11 +46,34 @@ _BACKGROUND_MODE_ALIASES = {
     "封面模糊": "blur",
 }
 
-
-def normalize_background_mode(mode: str | None) -> str:
-    """把配置里的背景模式归一到 dynamic / blur，未知值回退动态取色。"""
-    key = str(mode or "").strip().lower()
-    return _BACKGROUND_MODE_ALIASES.get(key, "dynamic")
+# 比例预设：key -> (宽, 高)。固定尺寸，超出部分截断。
+_RATIO_SIZES: dict[str, tuple[int, int]] = {
+    "portrait": (900, 1200),   # 3:4 竖图，适合带歌词
+    "square": (960, 960),      # 1:1 方图
+    "landscape": (1200, 900),  # 4:3 横图，适合无歌词
+    "wide": (1280, 720),       # 16:9 宽图
+}
+_RATIO_ALIASES = {
+    "": "auto",
+    "auto": "auto",
+    "smart": "auto",
+    "智能": "auto",
+    "portrait": "portrait",
+    "vertical": "portrait",
+    "竖图": "portrait",
+    "3:4": "portrait",
+    "square": "square",
+    "方形": "square",
+    "1:1": "square",
+    "landscape": "landscape",
+    "horizontal": "landscape",
+    "横图": "landscape",
+    "4:3": "landscape",
+    "wide": "wide",
+    "宽屏": "wide",
+    "16:9": "wide",
+}
+_HORIZONTAL_RATIOS = frozenset({"landscape", "wide"})
 
 # 随包字体缺失时的兜底，优先用系统里的黑体
 _FALLBACK_FONTS = (
@@ -62,41 +85,63 @@ _FALLBACK_FONTS = (
     "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
 )
 
+_WHITE = (255, 255, 255)
+_SOFT_WHITE = (232, 234, 240)
+_MUTED_WHITE = (188, 193, 205)
 
-def _hex(color: tuple[int, int, int]) -> str:
-    return "#{:02x}{:02x}{:02x}".format(*color)
+
+def normalize_background_mode(mode: str | None) -> str:
+    """把配置里的背景模式归一到 dynamic / blur，未知值回退动态取色。"""
+    key = str(mode or "").strip().lower()
+    return _BACKGROUND_MODE_ALIASES.get(key, "dynamic")
+
+
+def normalize_ratio(ratio: str | None) -> str:
+    """把配置里的比例归一到预设 key，未知值回退 auto。"""
+    key = str(ratio or "").strip().lower()
+    return _RATIO_ALIASES.get(key, "auto")
+
+
+def resolve_ratio(requested: str | None, has_lyrics: bool) -> str:
+    """解析最终比例：auto 时有歌词走竖图，没歌词走横图。"""
+    key = normalize_ratio(requested)
+    if key == "auto":
+        return "portrait" if has_lyrics else "landscape"
+    return key
+
+
+def format_likes(count: int) -> str:
+    """点赞数缩写：1.2w / 3.4k / 具体数字。"""
+    if count >= 10000:
+        return f"{count / 10000:.1f}w"
+    if count >= 1000:
+        return f"{count / 1000:.1f}k"
+    return str(count)
 
 
 @dataclass(slots=True)
 class LyricsTheme:
-    """卡片尺寸与配色，集中在一处方便微调。"""
+    """字号与配色基准（宽度 900 时的取值，其它比例按宽度缩放）。"""
 
     width: int = 900
-    padding: int = 52
-    cover_size: int = 128
-    cover_radius: int = 14
-    title_size: int = 40
-    artist_size: int = 25
-    meta_size: int = 21
-    body_size: int = 32
-    credit_size: int = 24
-    line_gap: int = 33
-    blank_gap: int = 22
-    text: tuple[int, int, int] = (28, 31, 36)
-    sub_text: tuple[int, int, int] = (104, 110, 121)
-    meta_text: tuple[int, int, int] = (108, 114, 126)
-    credit_text: tuple[int, int, int] = (126, 132, 143)
-    divider: tuple[int, int, int] = (226, 229, 234)
+    title_size: int = 46
+    artist_size: int = 26
+    meta_size: int = 19
+    body_size: int = 30
+    line_gap: int = 13
+    credit_size: int = 18
+    comment_size: int = 23
+    comment_label_size: int = 20
     background: str = "dynamic"
-    # 封面模糊背景的白色蒙层比例：保留封面色调，同时保证深色正文对比度
+    # 封面模糊背景的深色蒙层比例：保留封面色调，同时保证白色正文对比度
     blur_scrim: float = 0.62
 
 
 @dataclass(slots=True)
 class LyricsContent:
-    """渲染一张歌词卡片需要的全部信息。"""
+    """渲染一张歌曲卡片需要的全部信息。"""
 
-    lyrics: str
+    lyrics: str = ""
     title: str = ""
     artist: str = ""
     platform: str = ""
@@ -105,11 +150,18 @@ class LyricsContent:
     credits: list[str] = field(default_factory=list)
     body: list[str] = field(default_factory=list)
     comment: str = ""
+    comment_nickname: str = ""
+    comment_likes: int = 0
     quality: str = ""
+    ratio: str = "auto"
+    show_lyrics: bool = True
 
 
 class LyricsRenderer:
-    """把歌词画成图片。除了字体文件外不依赖插件其它模块。"""
+    """把歌曲信息、歌词与热评画成 Apple Music 风格图片。
+
+    除字体文件外不依赖插件其它模块，方便单独测试与复用。
+    """
 
     def __init__(self, font_path: str | Path, theme: LyricsTheme | None = None):
         self.font_path = Path(font_path)
@@ -165,27 +217,25 @@ class LyricsRenderer:
     ) -> tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]:
         """从封面取（背景顶色，强调色，背景底色）。
 
-        取色在主要色块里挑最鲜艳的一簇，转成低饱和高明度的背景；
-        底色由顶色向深处压一档，形成上浅下深的层次，不再是一片白。
-        黑白封面走中性冷灰，但也保留同样的明暗层次。
+        深色沉浸风格：顶色是中等明度的封面取色，底色更深形成层次；
+        强调色走同一色相的高明度版本，保证在深色底上清晰可辨。
+        黑白封面走中性冷灰，但保留同样的明暗层次。
         """
         if cover is None:
-            top = (236, 238, 243)
-            bottom = tuple(int(channel * 0.88) for channel in top)
-            return top, (92, 99, 114), bottom  # type: ignore[return-value]
+            top = (48, 53, 66)
+            bottom = (24, 27, 35)
+            return top, (150, 158, 176), bottom
 
         red, green, blue = dominant_color(cover)
-        # 强调色：同一色相、饱和度更高、明度压到中档，保证小元素可读
         hue, sat, _val = colorsys.rgb_to_hsv(red / 255, green / 255, blue / 255)
         if sat < 0.06:  # 黑白封面不硬上色调，用中性冷色更干净
-            accent = (86, 95, 112)
-        else:
-            accent_rgb = colorsys.hsv_to_rgb(hue, min(max(sat, 0.35), 0.62), 0.52)
-            accent = tuple(int(channel * 255) for channel in accent_rgb)
-        # 背景：同色相、低饱和、高明度；饱和度上限放宽一点让色相看得出来
-        tint = tint_from(red, green, blue, sat_cap=0.20, value=0.93)
-        bottom = tuple(int(channel * 0.87) for channel in tint)  # type: ignore[assignment]
-        return tint, accent, bottom  # type: ignore[return-value]
+            hue, sat = 0.58, 0.16
+        sat = min(max(sat, 0.30), 0.72)
+        top_rgb = colorsys.hsv_to_rgb(hue, sat * 0.72, 0.36)
+        bottom_rgb = colorsys.hsv_to_rgb(hue, sat * 0.62, 0.14)
+        accent_rgb = colorsys.hsv_to_rgb(hue, min(sat, 0.62), 0.88)
+        to_tuple = lambda rgb: tuple(int(channel * 255) for channel in rgb)
+        return to_tuple(top_rgb), to_tuple(accent_rgb), to_tuple(bottom_rgb)  # type: ignore[return-value]
 
     # ---------- 折行 ----------
 
@@ -238,14 +288,13 @@ class LyricsRenderer:
         )
 
     def _blur_background(
-        self, width: int, height: int, cover: Image.Image
+        self, width: int, height: int, cover: Image.Image, bottom: tuple
     ) -> Image.Image:
-        """把封面裁成卡片比例、模糊并蒙一层浅色，作为背景。
+        """把封面裁成卡片比例、模糊并蒙一层深色，作为背景。
 
         先缩小到 1/8 尺寸并在四周多留一圈再模糊，裁掉边缘后放大，
         既能抹平边界暗边，又避免对大图做高斯模糊的高开销。
         """
-        theme = self.theme
         scale = 8
         sw = max(24, round(width / scale))
         sh = max(24, round(height / scale))
@@ -261,14 +310,55 @@ class LyricsRenderer:
         blurred = blurred.crop((pad, pad, pad + sw, pad + sh)).resize(
             (width, height), Image.Resampling.BICUBIC
         )
-        scrim = Image.new("RGB", (width, height), (250, 251, 253))
-        return Image.blend(blurred, scrim, theme.blur_scrim)
+        scrim = Image.new("RGB", (width, height), bottom)
+        return Image.blend(blurred, scrim, self.theme.blur_scrim)
+
+    # ---------- 绘图辅助 ----------
+
+    @staticmethod
+    def _shadow(
+        base: Image.Image,
+        box: tuple[int, int, int, int],
+        radius: int,
+        blur: int = 24,
+        opacity: int = 120,
+        offset: int = 10,
+    ) -> None:
+        """在 base 上叠加一层柔和投影，提升封面/卡片的层次感。"""
+        x0, y0, x1, y1 = box
+        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        ImageDraw.Draw(layer).rounded_rectangle(
+            (x0, y0 + offset, x1, y1 + offset),
+            radius=radius,
+            fill=(0, 0, 0, opacity),
+        )
+        layer = layer.filter(ImageFilter.GaussianBlur(blur))
+        base.alpha_composite(layer)
+
+    @staticmethod
+    def _layer_rect(
+        base: Image.Image,
+        box: tuple[int, int, int, int],
+        radius: int,
+        fill: tuple[int, ...],
+        outline: tuple[int, ...] | None = None,
+        width: int = 1,
+    ) -> None:
+        """在独立透明图层上画圆角矩形再合成，避免半透明色在 JPEG 转换时丢失。"""
+        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        ImageDraw.Draw(layer).rounded_rectangle(
+            box, radius=radius, fill=fill, outline=outline, width=width
+        )
+        base.alpha_composite(layer)
 
     def _paste_cover(
-        self, canvas: Image.Image, cover: Image.Image, box: tuple[int, int]
+        self,
+        canvas: Image.Image,
+        cover: Image.Image,
+        box: tuple[int, int],
+        size: int,
+        radius: int,
     ) -> None:
-        theme = self.theme
-        size = theme.cover_size
         thumb = cover.convert("RGB")
         side = min(thumb.size)
         left = (thumb.width - side) // 2
@@ -278,197 +368,381 @@ class LyricsRenderer:
         )
         mask = Image.new("L", (size, size), 0)
         ImageDraw.Draw(mask).rounded_rectangle(
-            (0, 0, size - 1, size - 1), radius=theme.cover_radius, fill=255
+            (0, 0, size - 1, size - 1), radius=radius, fill=255
         )
         canvas.paste(thumb, box, mask)
+
+    @staticmethod
+    def _progress_bar(
+        draw: ImageDraw.ImageDraw,
+        x: int,
+        y: int,
+        width: int,
+        accent: tuple[int, int, int],
+        progress: float = 0.32,
+    ) -> None:
+        """Apple Music 风格的播放进度条：已完成段用强调色并带圆点。"""
+        height = 4
+        draw.rounded_rectangle(
+            (x, y, x + width, y + height), radius=height // 2, fill=(90, 96, 110)
+        )
+        head = x + int(width * max(0.0, min(progress, 1.0)))
+        draw.rounded_rectangle(
+            (x, y, head, y + height), radius=height // 2, fill=accent
+        )
+        dot = height + 6
+        draw.ellipse(
+            (head - dot / 2, y + height / 2 - dot / 2, head + dot / 2, y + height / 2 + dot / 2),
+            fill=_WHITE,
+        )
+
+    def _draw_header(
+        self,
+        img: Image.Image,
+        draw: ImageDraw.ImageDraw,
+        content: LyricsContent,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        accent: tuple[int, int, int],
+        scale: float,
+        title_font: ImageFont.FreeTypeFont,
+        artist_font: ImageFont.FreeTypeFont,
+        meta_font: ImageFont.FreeTypeFont,
+        compact: bool = False,
+    ) -> int:
+        """绘制歌名/歌手/平台时长/音质/进度条，返回结束 y。"""
+        theme = self.theme
+        # Apple Music 标志：歌名上方一条短强调条
+        draw.rounded_rectangle(
+            (x, y, x + round(40 * scale), y + round(5 * scale)),
+            radius=round(3 * scale),
+            fill=accent,
+        )
+        cursor = y + round(20 * scale)
+
+        title = content.title or "未知歌曲"
+        title_limit = width
+        title_rows = self._wrap(title, title_limit, title_font)[:2]
+        for line in title_rows:
+            draw.text((x, cursor), line, font=title_font, fill=_WHITE)
+            cursor += round((theme.title_size + 6) * scale)
+        cursor += round(6 * scale)
+
+        draw.text(
+            (x, cursor),
+            content.artist or "未知歌手",
+            font=artist_font,
+            fill=_SOFT_WHITE,
+        )
+        cursor += round((theme.artist_size + 12) * scale)
+
+        meta = " · ".join(part for part in (content.platform, content.duration) if part)
+        quality_label = QUALITY_CHIP_LABELS.get(str(content.quality or ""))
+        if meta or quality_label:
+            chip_w, chip_h = (0, 0)
+            if quality_label:
+                chip_w, chip_h = quality_chip_size(quality_label, meta_font)
+            if meta:
+                draw.text((x, cursor), meta, font=meta_font, fill=_MUTED_WHITE)
+            if quality_label:
+                chip_x = x + (round(meta_font.getlength(meta)) + round(12 * scale) if meta else 0)
+                draw_quality_chip(
+                    img,
+                    quality_label,
+                    (chip_x, cursor + (meta_font.size - chip_h) // 2),
+                    meta_font,
+                    accent=accent,
+                )
+            cursor += round((theme.meta_size + 16) * scale)
+
+        bar_width = max(120, width if compact else min(width, round(300 * scale)))
+        self._progress_bar(draw, x, cursor, bar_width, accent)
+        return cursor + round(26 * scale)
+
+    def _draw_comment(
+        self,
+        img: Image.Image,
+        draw: ImageDraw.ImageDraw,
+        content: LyricsContent,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        accent: tuple[int, int, int],
+        scale: float,
+        max_lines: int,
+    ) -> int:
+        """绘制引用气泡样式的热评，返回结束 y。"""
+        theme = self.theme
+        label_font = self._font(round(theme.comment_label_size * scale))
+        text_font = self._font(round(theme.comment_size * scale))
+        text_width = width - round(48 * scale)
+        rows = self._wrap(content.comment, text_width, text_font)
+        if max_lines and len(rows) > max_lines:
+            rows = rows[:max_lines]
+            tail = rows[-1]
+            while tail and text_font.getlength(tail + "…") > text_width:
+                tail = tail[:-1]
+            rows[-1] = tail + "…"
+
+        line_h = round((theme.comment_size + 8) * scale)
+        has_byline = bool(content.comment_nickname or content.comment_likes)
+        box_h = (
+            round(44 * scale)  # 顶部标签
+            + len(rows) * line_h
+            + (round(30 * scale) if has_byline else round(16 * scale))  # 署名行留白
+        )
+        box = (x, y, x + width, y + box_h)
+        self._shadow(img, box, round(18 * scale), blur=round(20 * scale), opacity=96, offset=round(6 * scale))
+        self._layer_rect(
+            img, box, round(18 * scale),
+            fill=(46, 50, 63, 214), outline=(255, 255, 255, 34), width=1,
+        )
+        # 左侧强调竖条（画在图层上保证半透明合成正确）
+        bar_font_layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        ImageDraw.Draw(bar_font_layer).rounded_rectangle(
+            (x, y + round(16 * scale), x + round(5 * scale), y + box_h - round(16 * scale)),
+            radius=round(3 * scale),
+            fill=(*accent, 235),
+        )
+        img.alpha_composite(bar_font_layer)
+        inner_x = x + round(24 * scale)
+        cursor = y + round(14 * scale)
+        draw.text((inner_x, cursor), "♫  热门评论", font=label_font, fill=accent)
+        cursor += round(34 * scale)
+        for row in rows:
+            draw.text((inner_x, cursor), row, font=text_font, fill=_WHITE)
+            cursor += line_h
+        # 署名 + 点赞
+        byline = []
+        if content.comment_nickname:
+            byline.append(f"— {content.comment_nickname}")
+        if content.comment_likes:
+            byline.append(f"♥ {format_likes(content.comment_likes)}")
+        if byline:
+            draw.text(
+                (x + width - round(20 * scale), cursor - round(4 * scale)),
+                "   ".join(byline),
+                font=label_font,
+                fill=_MUTED_WHITE,
+                anchor="ra",
+            )
+        return y + box_h
 
     # ---------- 渲染 ----------
 
     def render(
-        self, content: LyricsContent, background: str | None = None
+        self,
+        content: LyricsContent,
+        background: str | None = None,
+        ratio: str | None = None,
+        show_lyrics: bool | None = None,
     ) -> bytes:
         theme = self.theme
         mode = normalize_background_mode(
             background if background is not None else theme.background
         )
-        credits, body = content.credits, content.body
-        if not credits and not body:
-            raise ValueError("歌词内容为空")
-
-        omitted = max(0, len(body) - _MAX_LINES)
-        if omitted:
-            body = body[:_MAX_LINES]
-
-        pad = theme.padding
-        has_cover = content.cover is not None
-        gutter = theme.cover_size + 28 if has_cover else 0
-        text_left = pad + gutter
-        text_limit = theme.width - text_left - pad
-        body_limit = theme.width - pad * 2
-
-        body_font = self._font(theme.body_size)
-        rows: list[tuple[str, int, bool]] = []
-        for line in body:
-            if not line:
-                rows.append(("", 0, True))
-                continue
-            for piece in self._wrap(line, body_limit, body_font):
-                rows.append((piece, int(body_font.getlength(piece)), False))
-
-        title_font = self._font(theme.title_size)
-        title = content.title or "未知歌曲"
-        title_rows = self._wrap(title, max(text_limit, 120), title_font)[:2]
-
-        header_top = pad
-        text_block = (
-            26
-            + len(title_rows) * (theme.title_size + 8)
-            + theme.artist_size
-            + theme.meta_size
-            + 24
+        want_lyrics = show_lyrics if show_lyrics is not None else content.show_lyrics
+        # 智能比例里的「有歌词」要算上歌词开关：关闭后即使传了正文也按无词处理
+        has_lyrics = bool(content.body) and want_lyrics
+        ratio_key = resolve_ratio(
+            ratio if ratio is not None else content.ratio,
+            has_lyrics,
         )
-        header_height = max(theme.cover_size, text_block) if has_cover else text_block
-        rules_top = header_top + header_height + 26
+        width, height = _RATIO_SIZES[ratio_key]
+        horizontal = ratio_key in _HORIZONTAL_RATIOS
 
-        # 署名只保留前几条，长名单会把正文挤下去
-        credit_font = self._font(theme.credit_size)
-        credit_rows: list[str] = []
-        for line in credits[:3]:
-            credit_rows.extend(self._wrap(line, body_limit, credit_font))
-        credits_height = (
-            len(credit_rows) * (theme.credit_size + 10) + 22 if credit_rows else 0
-        )
+        credits = list(content.credits) if want_lyrics else []
+        body = list(content.body) if want_lyrics else []
+        if not body:
+            credits = []
 
-        body_height = sum(
-            (theme.blank_gap if blank else theme.body_size + theme.line_gap)
-            for _, _, blank in rows
-        )
-        if omitted:
-            body_height += theme.credit_size + 24
+        if not body and not content.title and not content.comment:
+            raise ValueError("卡片内容为空")
 
-        # 热评：正文下方加一条分隔线，再放「热评」小字标题与评论文本
-        comment_font = self._font(theme.credit_size)
-        comment_rows = (
-            self._wrap(content.comment, body_limit, comment_font)
-            if content.comment
-            else []
-        )
-        comment_height = 0
-        if comment_rows:
-            comment_height = (
-                22  # 分隔线上方留白
-                + theme.credit_size
-                + 10  # 「热评」标签一行
-                + len(comment_rows) * (theme.credit_size + 6)
-                + 6
-            )
-        height = int(
-            rules_top + 30 + credits_height + body_height + comment_height + pad
-        )
+        scale = width / 900
+        pad = round(58 * scale)
+        title_font = self._font(round(theme.title_size * scale))
+        artist_font = self._font(round(theme.artist_size * scale))
+        meta_font = self._font(round(theme.meta_size * scale))
+        credit_font = self._font(round(theme.credit_size * scale))
+        body_font = self._font(round(theme.body_size * scale))
 
         tint, accent, bottom = self._palette(content.cover)
         if mode == "blur" and content.cover is not None:
-            canvas = self._blur_background(theme.width, height, content.cover)
+            canvas = self._blur_background(width, height, content.cover, bottom)
         else:
-            canvas = self._background(theme.width, height, tint, bottom)
+            canvas = self._background(width, height, tint, bottom)
         img = canvas.convert("RGBA")
         draw = ImageDraw.Draw(img)
 
-        # 标题上方一条短强调条，颜色取自封面
-        draw.rounded_rectangle(
-            (text_left, header_top, text_left + 46, header_top + 5),
-            radius=3,
-            fill=accent,
+        # 顶部一层柔和高光，增强沉浸层次
+        glow = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        glow_draw = ImageDraw.Draw(glow)
+        glow_draw.ellipse(
+            (-width // 3, -height // 2, width + width // 3, height // 2),
+            fill=(*accent, 40),
         )
+        img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(round(90 * scale))))
 
-        if content.cover is not None:
-            self._paste_cover(img, content.cover, (pad, header_top))
+        has_cover = content.cover is not None
+        comment_ready = bool(content.comment)
 
-        # 标题区
-        y = header_top + 26
-        for line in title_rows:
-            draw.text(
-                (text_left, y),
-                line,
-                font=title_font,
-                fill=theme.text,
+        if horizontal:
+            # 带歌词时封面收窄，把横向空间让给正文；纯歌曲展示用大封面
+            cover_target = 262 if body else 340
+            cover_size = min(round(cover_target * scale), height - pad * 2 - round(24 * scale))
+            cover_radius = round(28 * scale)
+            # 有歌词时顶部对齐给正文腾地方；无歌词时垂直居中更聚焦
+            header_top = pad if body else ((height - cover_size) // 2 if has_cover else pad)
+            cover_box = (pad, header_top)
+            if has_cover:
+                self._shadow(img, (*cover_box, cover_box[0] + cover_size, cover_box[1] + cover_size), cover_radius)
+                self._paste_cover(img, content.cover, cover_box, cover_size, cover_radius)
+
+            text_x = pad + cover_size + round(40 * scale)
+            text_w = width - text_x - pad
+            header_bottom = self._draw_header(
+                img, draw, content,
+                x=text_x, y=header_top,
+                width=text_w, accent=accent, scale=scale,
+                title_font=title_font, artist_font=artist_font, meta_font=meta_font,
+                compact=True,
             )
-            y += theme.title_size + 8
-        y += 6
 
-        sub_font = self._font(theme.artist_size)
-        draw.text((text_left, y), content.artist or "未知歌手", font=sub_font, fill=theme.sub_text)
-        y += theme.artist_size + 8
-
-        meta = " · ".join(part for part in (content.platform, content.duration) if part)
-        if meta:
-            meta_font = self._font(theme.meta_size)
-            # anchor="lm" 与右侧音质徽章共用中轴线
-            draw.text(
-                (text_left, y + meta_font.size / 2),
-                meta,
-                font=meta_font,
-                fill=theme.meta_text,
-                anchor="lm",
+            # 热评固定贴在右下角，歌词占 header 与热评之间的空间
+            comment_lines = 2
+            comment_h = round((44 + comment_lines * (theme.comment_size + 8) + 18) * scale) if comment_ready else 0
+            body_top = header_bottom + round(12 * scale)
+            body_budget = (
+                height - pad - comment_h - round(20 * scale) - body_top
+                if comment_ready else height - pad - body_top
             )
-            # 音质徽章画在 meta 行（时长）右侧，样式与列表卡同款；
-            # 浅色背景上用封面强调色（深色变体），保证对比度
-            quality_label = QUALITY_CHIP_LABELS.get(str(content.quality or ""))
-            if quality_label:
-                meta_w = int(meta_font.getlength(meta))
-                _, chip_h = quality_chip_size(quality_label, meta_font)
-                chip_y = int(y + meta_font.size / 2 - chip_h / 2)
-                draw_quality_chip(
-                    img,
-                    quality_label,
-                    (text_left + meta_w + 10, chip_y),
-                    meta_font,
-                    accent=accent,
+            body_end = body_top
+            if body:
+                # 横版空间有限，省略署名行把高度让给歌词本体
+                body_end = self._draw_body(draw, body, [], credit_font, body_font,
+                                           x=text_x, y=body_top, width=text_w, scale=scale,
+                                           budget=max(0, body_budget), accent=accent)
+            if comment_ready:
+                comment_y = max(height - pad - comment_h, body_end + round(16 * scale))
+                self._draw_comment(img, draw, content, x=text_x, y=comment_y,
+                                   width=text_w, accent=accent, scale=scale, max_lines=comment_lines)
+        else:
+            cover_size = min(round(300 * scale), width - pad * 2)
+            cover_radius = round(26 * scale)
+            cover_x, cover_y = pad, pad
+            info_x = pad + cover_size + round(32 * scale)
+            info_w = width - info_x - pad
+            header_top = cover_y
+            if has_cover:
+                self._shadow(img, (cover_x, cover_y, cover_x + cover_size, cover_y + cover_size), cover_radius)
+                self._paste_cover(img, content.cover, (cover_x, cover_y), cover_size, cover_radius)
+                cursor = self._draw_header(
+                    img, draw, content,
+                    x=info_x, y=header_top, width=info_w, accent=accent, scale=scale,
+                    title_font=title_font, artist_font=artist_font, meta_font=meta_font,
+                )
+            else:
+                cursor = self._draw_header(
+                    img, draw, content,
+                    x=pad, y=pad, width=width - pad * 2, accent=accent, scale=scale,
+                    title_font=title_font, artist_font=artist_font, meta_font=meta_font,
                 )
 
-        draw.rectangle((pad, rules_top, theme.width - pad, rules_top), fill=theme.divider)
-
-        # 署名行
-        y = rules_top + 28
-        for line in credit_rows:
-            draw.text((pad, y), line, font=credit_font, fill=theme.credit_text)
-            y += theme.credit_size + 10
-        if credit_rows:
-            y += 22
-
-        # 正文
-        for text, _, blank in rows:
-            if blank:
-                y += theme.blank_gap
-                continue
-            draw.text((pad, y), text, font=body_font, fill=theme.text)
-            y += theme.body_size + theme.line_gap
-
-        if omitted:
-            draw.text(
-                (pad, y + 2),
-                f"（后 {omitted} 行已省略）",
-                font=credit_font,
-                fill=theme.credit_text,
+            content_top = max(cursor, cover_y + cover_size + round(30 * scale))
+            # 分隔线（半透明合成，避免转成纯白）
+            self._layer_rect(
+                img,
+                (pad, content_top - round(12 * scale), width - pad, content_top - round(12 * scale) + 2),
+                radius=1,
+                fill=(255, 255, 255, 42),
             )
-            y += theme.credit_size + 24
 
-        # 热评区：分隔线 + 「热评」标签 + 评论文本
-        if comment_rows:
-            y += 22
-            draw.rectangle(
-                (pad, y, theme.width - pad, y), fill=theme.divider
+            comment_lines = 3
+            comment_block = round((44 + comment_lines * (theme.comment_size + 8) + 18) * scale) if comment_ready else 0
+            body_top = content_top + round(8 * scale)
+            body_budget = height - pad - comment_block - round(16 * scale) - body_top
+            body_end = self._draw_body(
+                draw, body, credits, credit_font, body_font,
+                x=pad, y=body_top, width=width - pad * 2,
+                scale=scale, budget=max(0, body_budget), accent=accent,
             )
-            y += 20
-            draw.text((pad, y), "热评", font=comment_font, fill=theme.sub_text)
-            y += theme.credit_size + 10
-            for line in comment_rows:
-                draw.text((pad, y), line, font=comment_font, fill=theme.credit_text)
-                y += theme.credit_size + 6
+            if comment_ready:
+                comment_y = max(height - pad - comment_block, body_end + round(16 * scale))
+                if comment_y + comment_block <= height - pad + round(4 * scale):
+                    self._draw_comment(img, draw, content, x=pad, y=comment_y,
+                                       width=width - pad * 2, accent=accent, scale=scale,
+                                       max_lines=comment_lines)
 
         buffer = io.BytesIO()
         img.convert("RGB").save(buffer, format="JPEG", quality=_JPEG_QUALITY, optimize=True)
         return buffer.getvalue()
+
+    def _draw_body(
+        self,
+        draw: ImageDraw.ImageDraw,
+        body: list[str],
+        credits: list[str],
+        credit_font: ImageFont.FreeTypeFont,
+        body_font: ImageFont.FreeTypeFont,
+        *,
+        x: int,
+        y: int,
+        width: int,
+        scale: float,
+        budget: int,
+        accent: tuple[int, int, int],
+    ) -> int:
+        """在 budget 像素高度内绘制署名与歌词正文，返回结束 y。"""
+        theme = self.theme
+        cursor = y
+        credit_h = round((theme.credit_size + 8) * scale)
+        # 署名最多两行，且只在预算允许时绘制
+        credit_rows = credits[:2] if credits else []
+        used = len(credit_rows) * credit_h + (round(8 * scale) if credit_rows else 0)
+        for line in credit_rows:
+            draw.text((x, cursor), line, font=credit_font, fill=_MUTED_WHITE)
+            cursor += credit_h
+        if credit_rows:
+            cursor += round(8 * scale)
+
+        row_h = round((theme.body_size + theme.line_gap) * scale)
+        available = budget - used
+        max_rows = max(0, available // row_h) if row_h else 0
+
+        rendered = 0
+        rows: list[str] = []
+        for line in body:
+            if rendered >= max_rows:
+                break
+            if not line:
+                if rows:
+                    rows.append("")
+                continue
+            for piece in self._wrap(line, width, body_font):
+                if rendered >= max_rows:
+                    break
+                rows.append(piece)
+                rendered += 1
+
+        for row in rows:
+            if row:
+                draw.text((x, cursor), row, font=body_font, fill=_WHITE)
+            cursor += row_h
+
+        # 省略提示只在还放得下时绘制，避免挤掉本就有限的歌词行
+        if len(body) > rendered and cursor + credit_h <= y + budget:
+            draw.text(
+                (x, cursor),
+                f"… 后 {len(body) - rendered} 行已省略",
+                font=credit_font,
+                fill=_MUTED_WHITE,
+            )
+            cursor += credit_h
+        return cursor
 
     def draw_lyrics(
         self,
@@ -481,6 +755,10 @@ class LyricsRenderer:
         comment: str = "",
         quality: str = "",
         background: str | None = None,
+        ratio: str | None = None,
+        show_lyrics: bool = True,
+        comment_nickname: str = "",
+        comment_likes: int = 0,
     ) -> bytes:
         """兼容旧调用方式的入口。"""
         credits, body = self.parse_lyrics(lyrics)
@@ -495,7 +773,11 @@ class LyricsRenderer:
                 credits=credits,
                 body=body,
                 comment=comment,
+                comment_nickname=comment_nickname,
+                comment_likes=comment_likes,
                 quality=quality,
+                ratio=ratio or "auto",
+                show_lyrics=show_lyrics,
             ),
             background=background,
         )

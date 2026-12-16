@@ -1104,14 +1104,21 @@ class MusicSender:
     async def _random_comment(
         self, player: BaseMusicPlayer, song: Song
     ) -> str:
-        """取一条清洗后的热评文本，取不到返回空串（不发消息）。
+        """取一条清洗后的热评文本，取不到返回空串（不发消息）。"""
+        entry = await self._random_comment_entry(player, song)
+        return entry["content"]
+
+    async def _random_comment_entry(
+        self, player: BaseMusicPlayer, song: Song
+    ) -> dict:
+        """取一条热评（含昵称/点赞数），取不到返回空字典。
 
         本音源没有热评或获取失败时，用其他启用音源搜同名歌兜底——
         热评内容大体是听众感受，跨平台同曲依然成立。
         """
-        content = await self._comment_from(player, song)
-        if content:
-            return content
+        entry = await self._comment_entry_from(player, song)
+        if entry:
+            return entry
         for other in self.music_service.get_players_by_priority():
             if other.platform.name == player.platform.name:
                 continue
@@ -1126,24 +1133,38 @@ class MusicSender:
                 candidates = list(result.songs) if result.songs else []
                 if not candidates:
                     continue
-                content = await self._comment_from(other, candidates[0])
-                if content:
-                    return content
+                entry = await self._comment_entry_from(other, candidates[0])
+                if entry:
+                    return entry
             except Exception:  # noqa: BLE001 - 兜底失败静默跳过
                 continue
-        return ""
+        return {}
 
-    async def _comment_from(
+    async def _comment_entry_from(
         self, player: BaseMusicPlayer, song: Song
-    ) -> str:
-        """从指定音源取一条热评；失败返回空串。"""
+    ) -> dict:
+        """从指定音源取一条热评的结构化信息；失败返回空字典。"""
         try:
             song = await self.music_service.fetch_comments(player, song)
         except Exception:
-            return ""
+            return {}
         if not song.comments:
-            return ""
-        return clean_comment_text(random.choice(song.comments).get("content", ""))
+            return {}
+        picked = random.choice(song.comments)
+        if not isinstance(picked, dict):
+            return {}
+        content = clean_comment_text(str(picked.get("content") or ""))
+        if not content:
+            return {}
+        try:
+            likes = int(picked.get("likedCount") or picked.get("like_count") or 0)
+        except (TypeError, ValueError):
+            likes = 0
+        return {
+            "content": content,
+            "nickname": clean_comment_text(str(picked.get("nickname") or ""))[:24],
+            "likes": likes,
+        }
 
     async def send_comment(
         self, event: AstrMessageEvent, player: BaseMusicPlayer, song: Song
@@ -1190,15 +1211,26 @@ class MusicSender:
         player: BaseMusicPlayer,
         song: Song,
         comment: str = "",
+        comment_nickname: str = "",
+        comment_likes: int = 0,
     ) -> bool:
-        """发歌词（可把热评合并到卡片底部一起发送）"""
+        """发 Apple Music 风格歌曲卡片（可含歌词与热评）。
+
+        没有歌词时不再跳过：卡片退化为横版歌曲展示，仍带封面、信息与热评。
+        """
         if not song.lyrics:
-            await player.fetch_lyrics(song)
+            try:
+                await player.fetch_lyrics(song)
+            except Exception as exc:  # noqa: BLE001 - 取歌词失败仍出歌曲卡
+                logger.debug(f"【{song.name}】歌词获取失败：{exc}")
         if song.lyrics:
             await player.resolve_lyrics(song)
-        if not song.lyrics:
-            logger.error(f"【{song.name}】歌词获取失败")
-            return False
+        show_lyrics = bool(
+            _cfg_value(self.cfg.send_config, "lyrics_card_show_lyrics", True)
+        )
+        if not show_lyrics:
+            # 关闭卡片歌词时不额外等待歌词接口，直接出纯歌曲卡
+            song.lyrics = ""
         try:
             cover = await self._load_lyrics_cover(player, song)
             minutes, seconds = divmod(int((song.duration or 0) / 1000), 60)
@@ -1211,15 +1243,19 @@ class MusicSender:
                 duration=f"{minutes}:{seconds:02d}" if song.duration else "",
                 cover=cover,
                 comment=comment,
+                comment_nickname=comment_nickname,
+                comment_likes=comment_likes,
                 quality=str(song.quality or ""),
-                background=getattr(
+                background=_cfg_value(
                     self.cfg.send_config, "lyrics_background", "dynamic"
                 ),
+                ratio=_cfg_value(self.cfg.send_config, "lyrics_card_ratio", "auto"),
+                show_lyrics=show_lyrics,
             )
             await event.send(MessageChain(chain=[Image.fromBytes(image)]))
             return True
         except Exception as e:
-            logger.error(f"【{song.name}】歌词渲染/发送失败: {e}")
+            logger.error(f"【{song.name}】歌曲卡片渲染/发送失败: {e}")
             return False
 
     def _get_sender(self, mode: str):
@@ -1584,11 +1620,16 @@ class MusicSender:
         want_lyrics = self.cfg.send_config.enable_lyrics
         want_comments = self.cfg.send_config.enable_comments
         if want_lyrics:
-            # 歌词图与热评合并成一张卡片发送，避免刷屏
-            comment = await self._random_comment(player, song) if want_comments else ""
-            if comment:
+            # 歌曲卡片与热评合并成一张发送，避免刷屏
+            entry = await self._random_comment_entry(player, song) if want_comments else {}
+            if entry.get("content"):
                 comment_sent = True
-            await self.send_lyrics(event, player, song, comment=comment)
+            await self.send_lyrics(
+                event, player, song,
+                comment=entry.get("content", ""),
+                comment_nickname=entry.get("nickname", ""),
+                comment_likes=entry.get("likes", 0),
+            )
         elif want_comments:
             comment_sent = await self.send_comment(event, player, song)
 

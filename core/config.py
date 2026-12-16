@@ -269,6 +269,8 @@ class SendConfig(ConfigNode):
     enable_comments: bool
     enable_lyrics: bool
     lyrics_background: str
+    lyrics_card_ratio: str
+    lyrics_card_show_lyrics: bool
     return_play_song_result: bool
     voice_transcode: bool
     voice_format: str

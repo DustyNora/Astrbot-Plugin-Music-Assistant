@@ -1,0 +1,185 @@
+"""歌曲选择翻页的离线测试（不联网）。"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from core.model import Song
+from core.sender import SELECT_PAGE_SIZE, MusicSender
+
+
+def _songs(count: int) -> list[Song]:
+    return [Song(name=f"歌{i}", artists="歌手", id=str(i)) for i in range(1, count + 1)]
+
+
+def _sender() -> MusicSender:
+    sender = MusicSender.__new__(MusicSender)
+    sender.cfg = SimpleNamespace(
+        search_config=SimpleNamespace(timeout=20),
+    )
+    return sender
+
+
+def test_page_count() -> None:
+    assert MusicSender._page_count(0) == 1
+    assert MusicSender._page_count(1) == 1
+    assert MusicSender._page_count(SELECT_PAGE_SIZE) == 1
+    assert MusicSender._page_count(SELECT_PAGE_SIZE + 1) == 2
+    assert MusicSender._page_count(25) == 3
+
+
+@pytest.mark.asyncio
+async def test_text_selection_pages_by_ten(monkeypatch) -> None:
+    """文本选择只显示当前页，序号连续，带页码提示。"""
+    sender = _sender()
+    captured: list[str] = []
+
+    async def fake_send_selection(event, text, *, track=True):
+        captured.append(text)
+        return None
+
+    monkeypatch.setattr(sender, "send_selection", fake_send_selection)
+    songs = _songs(23)
+    event = SimpleNamespace()
+
+    await sender._send_song_selection_text(event, songs, None, page=0)
+    await sender._send_song_selection_text(event, songs, None, page=1)
+    await sender._send_song_selection_text(event, songs, None, page=2)
+
+    def lines(text: str) -> set[str]:
+        return {line.split(". ")[0] for line in text.splitlines() if ". " in line}
+
+    assert "第 1/3 页" in captured[0]
+    assert lines(captured[0]) == {str(i) for i in range(1, 11)}
+
+    assert "第 2/3 页" in captured[1]
+    assert lines(captured[1]) == {str(i) for i in range(11, 21)}
+
+    assert "第 3/3 页" in captured[2]
+    assert lines(captured[2]) == {"21", "22", "23"}
+
+
+@pytest.mark.asyncio
+async def test_button_selection_has_nav_buttons(monkeypatch) -> None:
+    """多页时按钮选择带上一页/下一页导航，序号全局连续。"""
+    sender = _sender()
+
+    class FakeButton:
+        def __init__(self, id, label, action=None):
+            self.id = id
+            self.label = label
+            self.action = action
+
+        @staticmethod
+        def CallbackAction(*, data):
+            return SimpleNamespace(data=data)
+
+    class FakeActionRow:
+        def __init__(self, buttons, action_timeout=None):
+            self.buttons = buttons
+            self.action_timeout = action_timeout
+
+    monkeypatch.setattr("core.sender.Button", FakeButton)
+    monkeypatch.setattr("core.sender.ActionRow", FakeActionRow)
+    monkeypatch.setattr("core.sender.Plain", lambda text: SimpleNamespace(text=text))
+
+    chains: list = []
+
+    class FakeChain:
+        def __init__(self, chain):
+            self.chain = chain
+
+    monkeypatch.setattr("core.sender.MessageChain", FakeChain)
+
+    async def fake_portable(event, chain):
+        chains.append(chain)
+        return "msg-id"
+
+    monkeypatch.setattr(sender, "_send_portable_selection", fake_portable)
+
+    songs = _songs(23)
+    event = SimpleNamespace()
+
+    # 第一页：有下一页，没有上一页
+    await sender._send_selection_button_row(event, songs, None, "sel", page=0)
+    first_chain = chains[-1]
+    first_rows = [c for c in first_chain.chain if isinstance(c, FakeActionRow)]
+    nav_ids = [b.id for row in first_rows for b in row.buttons if b.id.startswith("music_page")]
+    assert nav_ids == ["music_page_next"]
+
+    # 中间页：两个导航按钮都在
+    await sender._send_selection_button_row(event, songs, None, "sel", page=1)
+    mid_rows = [c for c in chains[-1].chain if isinstance(c, FakeActionRow)]
+    nav_ids = [b.id for row in mid_rows for b in row.buttons if b.id.startswith("music_page")]
+    assert nav_ids == ["music_page_prev", "music_page_next"]
+
+    # 末页：只有上一页
+    await sender._send_selection_button_row(event, songs, None, "sel", page=2)
+    last_rows = [c for c in chains[-1].chain if isinstance(c, FakeActionRow)]
+    nav_ids = [b.id for row in last_rows for b in row.buttons if b.id.startswith("music_page")]
+    assert nav_ids == ["music_page_prev"]
+
+    # 全局序号连续：第二页首个按钮编号是 11
+    song_buttons = [
+        b
+        for row in mid_rows
+        for b in row.buttons
+        if b.id.startswith("music_select_")
+    ]
+    assert song_buttons[0].label == "11"
+
+
+@pytest.mark.asyncio
+async def test_goto_page_updates_context_and_redraws(monkeypatch) -> None:
+    """翻页回调更新页码、撤回旧消息、重发目标页并重置计时。"""
+    import time
+
+    sender = _sender()
+    songs = _songs(23)
+    event = SimpleNamespace(
+        unified_msg_origin="origin", get_sender_id=lambda: "user"
+    )
+
+    context = {
+        "event": event,
+        "songs": songs,
+        "player": None,
+        "page": 0,
+        "mode": "button",
+        "message_id": "old-id",
+        "handled": False,
+        "expires_at": time.monotonic() + 60,  # 未过期
+    }
+    sender._selection_contexts = {"sel": context}
+    sender._selection_active = {"origin:user": "sel"}
+    sender._selection_timers = {}
+
+    recalled: list = []
+    drawn: list = []
+
+    async def fake_recall(ev, message_id):
+        recalled.append(message_id)
+
+    async def fake_button(ev, all_songs, player, selection_id, page):
+        drawn.append(page)
+        return "new-id"
+
+    monkeypatch.setattr(sender, "_recall_selection_message", fake_recall)
+    monkeypatch.setattr(sender, "_send_selection_button_row", fake_button)
+
+    await sender._goto_selection_page(event, "sel", 2)
+
+    assert recalled == ["old-id"]
+    assert drawn == [2]
+    assert context["page"] == 2
+    assert context["message_id"] == "new-id"
+    assert context["expires_at"] > 0
+    assert "sel" in sender._selection_timers
+
+    # 清理创建的计时任务
+    for task in sender._selection_timers.values():
+        task.cancel()
+    await asyncio.gather(*sender._selection_timers.values(), return_exceptions=True)

@@ -53,7 +53,7 @@ UNICODE_ESCAPE_PATTERN = re.compile(r"\\u([0-9a-fA-F]{4})")
 COMMENT_NOISE_PATTERN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ue000-\uf8ff]")
 COMMENT_EMOJI_PATTERN = re.compile(r"\[[a-zA-Z]+\]e\d+\[/[a-zA-Z]+\]|(?:e\d{6})+")
 
-SELECT_BUTTON_LIMIT = 25
+SELECT_PAGE_SIZE = 10  # 每页候选歌曲数，超出用翻页按钮浏览
 _COVER_CONCURRENCY = 5
 
 # 语音条可用格式，同时也是自动模式的尝试顺序：
@@ -320,6 +320,8 @@ class MusicSender:
             "handled": False,
             "expires_at": None,
             "message_id": None,
+            "page": 0,
+            "mode": "button",
         }
 
     def _get_selection(self, selection_id: str) -> dict[str, Any] | None:
@@ -362,7 +364,8 @@ class MusicSender:
         if interaction is None:
             return
         action_id = str(interaction.action_id or "")
-        if not action_id.startswith("music_select_"):
+        is_page = action_id in ("music_page_prev", "music_page_next")
+        if not action_id.startswith("music_select_") and not is_page:
             return
         data = interaction.data if isinstance(interaction.data, dict) else {}
         selection_id = str(data.get("selection_id") or "")
@@ -377,6 +380,15 @@ class MusicSender:
             await event.send(event.plain_result("选歌已过期，请重新点歌"))
             event.stop_event()
             return
+
+        if is_page:
+            # 翻页：更新页码、撤回旧菜单并重发目标页
+            target = data.get("page")
+            if isinstance(target, int) and target >= 0:
+                await self._goto_selection_page(event, selection_id, target)
+            event.stop_event()
+            return
+
         index = data.get("index")
         if isinstance(index, int) and 1 <= index <= len(context["songs"]):
             await self.finish_selection(
@@ -386,6 +398,48 @@ class MusicSender:
                 selection_id,
             )
         event.stop_event()
+
+    async def _goto_selection_page(
+        self, event: AstrMessageEvent, selection_id: str, page: int
+    ) -> None:
+        """Redraw the selection menu on ``page`` after a page button click."""
+        context = self._get_selection(selection_id)
+        if context is None or context.get("handled"):
+            return
+        pages = self._page_count(len(context["songs"]))
+        page = max(0, min(page, pages - 1))
+        context["page"] = page
+        mode = context.get("mode", "button")
+        # 撤回上一页菜单，避免聊天里堆积多张选歌卡
+        old_id = context.get("message_id")
+        if old_id is not None:
+            await self._recall_selection_message(context["event"], old_id)
+        try:
+            if mode == "image":
+                message_id = await self._send_song_selection_image(
+                    context["event"], context["songs"], context["player"], page=page
+                )
+            elif mode == "text":
+                message_id = await self._send_song_selection_text(
+                    context["event"], context["songs"], context["player"], page=page
+                )
+            else:
+                message_id = await self._send_selection_button_row(
+                    context["event"], context["songs"], context["player"],
+                    selection_id, page=page,
+                )
+        except Exception as exc:  # noqa: BLE001 - 翻页失败保留原菜单状态
+            logger.warning(f"Song selection page change failed: {exc}")
+            return
+        context["message_id"] = message_id
+        # 翻页后重置过期计时，给用户新的点击窗口
+        old_timer = self._selection_timers.pop(selection_id, None)
+        if old_timer is not None:
+            old_timer.cancel()
+        context["expires_at"] = time.monotonic() + self.cfg.search_config.timeout
+        self._selection_timers[selection_id] = asyncio.create_task(
+            self._expire_selection(context["event"], selection_id)
+        )
 
     async def finish_selection(
         self,
@@ -495,14 +549,28 @@ class MusicSender:
         event: AstrMessageEvent,
         songs: list[Song],
         player: BaseMusicPlayer,
+        page: int = 0,
     ) -> str | int | None:
-        lins = ["歌曲选择↓"]
-        for index, song in enumerate(songs):
+        pages = self._page_count(len(songs))
+        page = max(0, min(page, pages - 1))
+        start = page * SELECT_PAGE_SIZE
+        chunk = songs[start : start + SELECT_PAGE_SIZE]
+        header = "歌曲选择↓"
+        if pages > 1:
+            header = f"歌曲选择↓（第 {page + 1}/{pages} 页）"
+        lins = [header]
+        for offset, song in enumerate(chunk):
+            index = start + offset + 1
             label = song_platform_label(song)
             suffix = f" [{label}]" if label else ""
-            lins.append(f"{index + 1}. {song.name} - {song.artists or ''}{suffix}")
+            lins.append(f"{index}. {song.name} - {song.artists or ''}{suffix}")
         msg = "\n".join(lins)
         return await self.send_selection(event, msg, track=False)
+
+    @staticmethod
+    def _page_count(song_count: int) -> int:
+        """总页数（至少 1 页）。"""
+        return max(1, (song_count + SELECT_PAGE_SIZE - 1) // SELECT_PAGE_SIZE)
 
     async def _send_selection_button_row(
         self,
@@ -510,21 +578,32 @@ class MusicSender:
         songs: list[Song],
         player: BaseMusicPlayer,
         selection_id: str,
+        page: int = 0,
     ) -> str | int | None:
-        """Send the numbered song menu through the framework button API.
+        """Send one page of the numbered song menu through the button API.
 
         Args:
             event: The event requesting the menu.
             songs: Candidate songs in display order.
             player: The source of the candidates.
             selection_id: The callback ID shared by the menu buttons.
+            page: Zero-based page index.
 
         Returns:
             The sent message ID, when available.
         """
-        lines = ["歌曲选择↓"]
+        pages = self._page_count(len(songs))
+        page = max(0, min(page, pages - 1))
+        start = page * SELECT_PAGE_SIZE
+        chunk = songs[start : start + SELECT_PAGE_SIZE]
+
+        header = "歌曲选择↓"
+        if pages > 1:
+            header = f"歌曲选择↓（第 {page + 1}/{pages} 页，回复序号或点按钮）"
+        lines = [header]
         buttons = []
-        for index, song in enumerate(songs[:SELECT_BUTTON_LIMIT], 1):
+        for offset, song in enumerate(chunk):
+            index = start + offset + 1  # 全局序号，保证翻页后编号连续
             label = song_platform_label(song)
             suffix = f" [{label}]" if label else ""
             lines.append(f"{index}. {song.name} - {song.artists or ''}{suffix}")
@@ -533,17 +612,50 @@ class MusicSender:
                     id=f"music_select_{index}",
                     label=str(index),
                     action=Button.CallbackAction(
-                        data={"selection_id": selection_id, "index": index}
+                        data={
+                            "selection_id": selection_id,
+                            "index": index,
+                            "page": page,
+                        }
                     ),
                 )
             )
         rows = [
             ActionRow(
-                buttons=buttons[start : start + 5],
+                buttons=buttons[i : i + 5],
                 action_timeout=self.cfg.search_config.timeout,
             )
-            for start in range(0, len(buttons), 5)
+            for i in range(0, len(buttons), 5)
         ]
+        # 翻页导航按钮：仅在多页时出现
+        if pages > 1:
+            nav = []
+            if page > 0:
+                nav.append(
+                    Button(
+                        id="music_page_prev",
+                        label="上一页",
+                        action=Button.CallbackAction(
+                            data={"selection_id": selection_id, "page": page - 1}
+                        ),
+                    )
+                )
+            if page < pages - 1:
+                nav.append(
+                    Button(
+                        id="music_page_next",
+                        label="下一页",
+                        action=Button.CallbackAction(
+                            data={"selection_id": selection_id, "page": page + 1}
+                        ),
+                    )
+                )
+            rows.append(
+                ActionRow(
+                    buttons=nav,
+                    action_timeout=self.cfg.search_config.timeout,
+                )
+            )
         return await self._send_portable_selection(
             event, MessageChain(chain=[Plain(text="\n".join(lines)), *rows])
         )
@@ -579,7 +691,12 @@ class MusicSender:
         event: AstrMessageEvent,
         songs: list[Song],
         player: BaseMusicPlayer | None = None,
+        page: int = 0,
     ) -> str | int | None:
+        pages = self._page_count(len(songs))
+        page = max(0, min(page, pages - 1))
+        songs = songs[page * SELECT_PAGE_SIZE : (page + 1) * SELECT_PAGE_SIZE]
+
         async def fetch_missing_cover(source: BaseMusicPlayer, song: Song) -> Song:
             if song.cover_url:
                 return song
@@ -686,6 +803,7 @@ class MusicSender:
                 selection = self._selection_contexts.get(selection_id)
                 if selection is not None:
                     selection["message_id"] = message_id
+                    selection["mode"] = mode
                     if mode == "button" and not selection["handled"]:
                         selection["expires_at"] = (
                             time.monotonic() + self.cfg.search_config.timeout

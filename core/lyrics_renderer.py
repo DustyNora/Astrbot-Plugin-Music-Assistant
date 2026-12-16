@@ -75,6 +75,15 @@ _RATIO_ALIASES = {
 }
 _HORIZONTAL_RATIOS = frozenset({"landscape", "wide"})
 
+# 字号缩放系数：布局尺寸按宽度缩放，但扁比例高度有限，字号要压矮才能容纳更多歌词。
+# 例如宽图 1280×720，布局 scale≈1.42，×0.7 后字号接近基准值，行更紧凑。
+_FONT_SCALE_FACTOR: dict[str, float] = {
+    "portrait": 1.0,
+    "square": 1.0,
+    "landscape": 0.92,
+    "wide": 0.70,
+}
+
 # 随包字体缺失时的兜底，优先用系统里的黑体
 _FALLBACK_FONTS = (
     "/System/Library/Fonts/PingFang.ttc",
@@ -411,24 +420,26 @@ class LyricsRenderer:
         artist_font: ImageFont.FreeTypeFont,
         meta_font: ImageFont.FreeTypeFont,
         compact: bool = False,
+        font_scale: float | None = None,
     ) -> int:
         """绘制歌名/歌手/平台时长/音质/进度条，返回结束 y。"""
         theme = self.theme
+        fs = font_scale if font_scale is not None else scale
         # Apple Music 标志：歌名上方一条短强调条
         draw.rounded_rectangle(
             (x, y, x + round(40 * scale), y + round(5 * scale)),
             radius=round(3 * scale),
             fill=accent,
         )
-        cursor = y + round(20 * scale)
+        cursor = y + round(20 * fs)
 
         title = content.title or "未知歌曲"
         title_limit = width
         title_rows = self._wrap(title, title_limit, title_font)[:2]
         for line in title_rows:
             draw.text((x, cursor), line, font=title_font, fill=_WHITE)
-            cursor += round((theme.title_size + 6) * scale)
-        cursor += round(6 * scale)
+            cursor += round((theme.title_size + 6) * fs)
+        cursor += round(6 * fs)
 
         draw.text(
             (x, cursor),
@@ -436,7 +447,7 @@ class LyricsRenderer:
             font=artist_font,
             fill=_SOFT_WHITE,
         )
-        cursor += round((theme.artist_size + 12) * scale)
+        cursor += round((theme.artist_size + 12) * fs)
 
         meta = " · ".join(part for part in (content.platform, content.duration) if part)
         quality_label = QUALITY_CHIP_LABELS.get(str(content.quality or ""))
@@ -455,11 +466,11 @@ class LyricsRenderer:
                     meta_font,
                     accent=accent,
                 )
-            cursor += round((theme.meta_size + 16) * scale)
+            cursor += round((theme.meta_size + 16) * fs)
 
         bar_width = max(120, width if compact else min(width, round(300 * scale)))
         self._progress_bar(draw, x, cursor, bar_width, accent)
-        return cursor + round(26 * scale)
+        return cursor + round(26 * fs)
 
     def _draw_comment(
         self,
@@ -473,12 +484,14 @@ class LyricsRenderer:
         accent: tuple[int, int, int],
         scale: float,
         max_lines: int,
+        font_scale: float | None = None,
     ) -> int:
         """绘制引用气泡样式的热评，返回结束 y。"""
         theme = self.theme
-        label_font = self._font(round(theme.comment_label_size * scale))
-        text_font = self._font(round(theme.comment_size * scale))
-        text_width = width - round(48 * scale)
+        fs = font_scale if font_scale is not None else scale
+        label_font = self._font(round(theme.comment_label_size * fs))
+        text_font = self._font(round(theme.comment_size * fs))
+        text_width = width - round(48 * fs)
         rows = self._wrap(content.comment, text_width, text_font)
         if max_lines and len(rows) > max_lines:
             rows = rows[:max_lines]
@@ -487,12 +500,12 @@ class LyricsRenderer:
                 tail = tail[:-1]
             rows[-1] = tail + "…"
 
-        line_h = round((theme.comment_size + 8) * scale)
+        line_h = round((theme.comment_size + 8) * fs)
         has_byline = bool(content.comment_nickname or content.comment_likes)
         box_h = (
-            round(44 * scale)  # 顶部标签
+            round(44 * fs)  # 顶部标签
             + len(rows) * line_h
-            + (round(30 * scale) if has_byline else round(16 * scale))  # 署名行留白
+            + (round(30 * fs) if has_byline else round(16 * fs))  # 署名行留白
         )
         box = (x, y, x + width, y + box_h)
         self._shadow(img, box, round(18 * scale), blur=round(20 * scale), opacity=96, offset=round(6 * scale))
@@ -508,10 +521,10 @@ class LyricsRenderer:
             fill=(*accent, 235),
         )
         img.alpha_composite(bar_font_layer)
-        inner_x = x + round(24 * scale)
-        cursor = y + round(14 * scale)
+        inner_x = x + round(24 * fs)
+        cursor = y + round(14 * fs)
         draw.text((inner_x, cursor), "♫  热门评论", font=label_font, fill=accent)
-        cursor += round(34 * scale)
+        cursor += round(34 * fs)
         for row in rows:
             draw.text((inner_x, cursor), row, font=text_font, fill=_WHITE)
             cursor += line_h
@@ -563,12 +576,14 @@ class LyricsRenderer:
             raise ValueError("卡片内容为空")
 
         scale = width / 900
+        # 字号单独缩放：扁比例（尤其宽图）压矮字号与行距，容纳更多歌词
+        font_scale = scale * _FONT_SCALE_FACTOR.get(ratio_key, 1.0)
         pad = round(58 * scale)
-        title_font = self._font(round(theme.title_size * scale))
-        artist_font = self._font(round(theme.artist_size * scale))
-        meta_font = self._font(round(theme.meta_size * scale))
-        credit_font = self._font(round(theme.credit_size * scale))
-        body_font = self._font(round(theme.body_size * scale))
+        title_font = self._font(round(theme.title_size * font_scale))
+        artist_font = self._font(round(theme.artist_size * font_scale))
+        meta_font = self._font(round(theme.meta_size * font_scale))
+        credit_font = self._font(round(theme.credit_size * font_scale))
+        body_font = self._font(round(theme.body_size * font_scale))
 
         tint, accent, bottom = self._palette(content.cover)
         if mode == "blur" and content.cover is not None:
@@ -609,15 +624,15 @@ class LyricsRenderer:
                 x=text_x, y=header_top,
                 width=text_w, accent=accent, scale=scale,
                 title_font=title_font, artist_font=artist_font, meta_font=meta_font,
-                compact=True,
+                compact=True, font_scale=font_scale,
             )
 
             # 热评固定贴在右下角，歌词占 header 与热评之间的空间
             comment_lines = 2
-            comment_h = round((44 + comment_lines * (theme.comment_size + 8) + 18) * scale) if comment_ready else 0
-            body_top = header_bottom + round(12 * scale)
+            comment_h = round((44 + comment_lines * (theme.comment_size + 8) + 18) * font_scale) if comment_ready else 0
+            body_top = header_bottom + round(12 * font_scale)
             body_budget = (
-                height - pad - comment_h - round(20 * scale) - body_top
+                height - pad - comment_h - round(20 * font_scale) - body_top
                 if comment_ready else height - pad - body_top
             )
             body_end = body_top
@@ -625,11 +640,13 @@ class LyricsRenderer:
                 # 横版空间有限，省略署名行把高度让给歌词本体
                 body_end = self._draw_body(draw, body, [], credit_font, body_font,
                                            x=text_x, y=body_top, width=text_w, scale=scale,
-                                           budget=max(0, body_budget), accent=accent)
+                                           budget=max(0, body_budget), accent=accent,
+                                           font_scale=font_scale)
             if comment_ready:
-                comment_y = max(height - pad - comment_h, body_end + round(16 * scale))
+                comment_y = max(height - pad - comment_h, body_end + round(16 * font_scale))
                 self._draw_comment(img, draw, content, x=text_x, y=comment_y,
-                                   width=text_w, accent=accent, scale=scale, max_lines=comment_lines)
+                                   width=text_w, accent=accent, scale=scale,
+                                   max_lines=comment_lines, font_scale=font_scale)
         else:
             cover_size = min(round(300 * scale), width - pad * 2)
             cover_radius = round(26 * scale)
@@ -644,12 +661,14 @@ class LyricsRenderer:
                     img, draw, content,
                     x=info_x, y=header_top, width=info_w, accent=accent, scale=scale,
                     title_font=title_font, artist_font=artist_font, meta_font=meta_font,
+                    font_scale=font_scale,
                 )
             else:
                 cursor = self._draw_header(
                     img, draw, content,
                     x=pad, y=pad, width=width - pad * 2, accent=accent, scale=scale,
                     title_font=title_font, artist_font=artist_font, meta_font=meta_font,
+                    font_scale=font_scale,
                 )
 
             content_top = max(cursor, cover_y + cover_size + round(30 * scale))
@@ -662,19 +681,21 @@ class LyricsRenderer:
             )
 
             comment_lines = 3
-            comment_block = round((44 + comment_lines * (theme.comment_size + 8) + 18) * scale) if comment_ready else 0
+            comment_block = round((44 + comment_lines * (theme.comment_size + 8) + 18) * font_scale) if comment_ready else 0
             body_top = content_top + round(8 * scale)
             body_budget = height - pad - comment_block - round(16 * scale) - body_top
             body_end = self._draw_body(
                 draw, body, credits, credit_font, body_font,
                 x=pad, y=body_top, width=width - pad * 2,
                 scale=scale, budget=max(0, body_budget), accent=accent,
+                font_scale=font_scale,
             )
             if comment_ready:
                 comment_y = max(height - pad - comment_block, body_end + round(16 * scale))
                 if comment_y + comment_block <= height - pad + round(4 * scale):
                     self._draw_comment(img, draw, content, x=pad, y=comment_y,
                                        width=width - pad * 2, accent=accent, scale=scale,
+                                       font_scale=font_scale,
                                        max_lines=comment_lines)
 
         buffer = io.BytesIO()
@@ -695,21 +716,23 @@ class LyricsRenderer:
         scale: float,
         budget: int,
         accent: tuple[int, int, int],
+        font_scale: float | None = None,
     ) -> int:
         """在 budget 像素高度内绘制署名与歌词正文，返回结束 y。"""
         theme = self.theme
+        fs = font_scale if font_scale is not None else scale
         cursor = y
-        credit_h = round((theme.credit_size + 8) * scale)
+        credit_h = round((theme.credit_size + 8) * fs)
         # 署名最多两行，且只在预算允许时绘制
         credit_rows = credits[:2] if credits else []
-        used = len(credit_rows) * credit_h + (round(8 * scale) if credit_rows else 0)
+        used = len(credit_rows) * credit_h + (round(8 * fs) if credit_rows else 0)
         for line in credit_rows:
             draw.text((x, cursor), line, font=credit_font, fill=_MUTED_WHITE)
             cursor += credit_h
         if credit_rows:
-            cursor += round(8 * scale)
+            cursor += round(8 * fs)
 
-        row_h = round((theme.body_size + theme.line_gap) * scale)
+        row_h = round((theme.body_size + theme.line_gap) * fs)
         available = budget - used
         max_rows = max(0, available // row_h) if row_h else 0
 

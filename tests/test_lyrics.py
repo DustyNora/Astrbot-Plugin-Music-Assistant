@@ -266,3 +266,18 @@ def test_comment_meta_does_not_break_render() -> None:
         comment_nickname="一只小耳朵", comment_likes=12345, ratio="portrait",
     )
     assert data[:2] == b"\xff\xd8"
+
+
+def test_wide_ratio_uses_shorter_font() -> None:
+    """宽图高度有限，字号系数应小于竖图，让歌词更紧凑。"""
+    from core.lyrics_renderer import _FONT_SCALE_FACTOR
+
+    assert _FONT_SCALE_FACTOR["wide"] < _FONT_SCALE_FACTOR["portrait"]
+    assert _FONT_SCALE_FACTOR["wide"] < _FONT_SCALE_FACTOR["landscape"]
+
+    renderer = LyricsRenderer(FONT)
+    long_body = [f"第 {i} 行歌词，用来检验宽图能容纳更多行。" for i in range(20)]
+    data = renderer.render(
+        LyricsContent(title="测试之歌", body=long_body, ratio="wide")
+    )
+    assert data[:2] == b"\xff\xd8"

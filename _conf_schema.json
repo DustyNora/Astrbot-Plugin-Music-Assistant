@@ -54,21 +54,51 @@
       },
       "quality": {
         "description": "解析音质",
-        "hint": "拿不到时自动往下降；24bit 需要音源服务支持。",
+        "hint": "拿不到时按「音质降级方式」自动往下降；母带/全景声/沉浸声等高档位需要音源脚本与曲目同时支持。",
         "type": "string",
         "options": [
+          "master",
+          "jymaster",
+          "atmos_plus",
+          "atmos",
+          "sky",
+          "jyeffect",
           "flac24bit",
+          "hires",
           "flac",
           "320k",
           "128k"
         ],
         "labels": [
-          "24bit 无损（Hi-Res）",
+          "臻品母带（Master）",
+          "超清母带（JY Master）",
+          "臻品全景声（Atmos+）",
+          "杜比全景声（Atmos）",
+          "沉浸环绕声（Sky）",
+          "高清臻音（JY Effect）",
+          "24bit 无损",
+          "Hi-Res 无损",
           "无损（FLAC）",
           "高音质（320kbps）",
           "标准（128kbps）"
         ],
         "default": "flac"
+      },
+      "quality_fallback_mode": {
+        "description": "音质降级方式",
+        "hint": "逐级降级＝按脚本声明的档位一档档往下试；直接降到 128k＝目标档位失败后只再试 128k；关闭＝只用选定音质，不降级。",
+        "type": "string",
+        "options": [
+          "step_by_step",
+          "direct_128k",
+          "off"
+        ],
+        "labels": [
+          "逐级降级（默认）",
+          "失败后直接降到 128k",
+          "关闭音质降级"
+        ],
+        "default": "step_by_step"
       },
       "base_url": {
         "description": "服务地址",

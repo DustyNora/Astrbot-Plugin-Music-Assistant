@@ -124,8 +124,14 @@ QUALITY_CHIP_LABELS: dict[str, str] = {
     "hires": "Hi-Res",
     "flac24bit": "24Bit",
     "master": "Master",
+    "jymaster": "超清母带",
     "surround": "Atmos",
     "atmos": "Atmos",
+    "atmos_plus": "Atmos+",
+    "sky": "Sky",
+    "jyeffect": "臻音",
+    "viper_tape": "蝰蛇母带",
+    "dolby": "Dolby",
 }
 
 

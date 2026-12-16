@@ -26,9 +26,22 @@ from ..lx_channels import (
     channels_for,
     profile_qualities,
 )
-from ..lx_runtime import LxRuntimeRunner
+from ..lx_runtime import LxRuntimeRunner, is_public_http_url
+from ..lx_script import (
+    looks_like_script,
+    parse_script_metadata,
+    runtime_profile_from_script,
+)
 from ..lx_sources import LxSourceStore
 from ..model import Platform, Song
+from ..quality import (
+    LX_QUALITY_CHOICES,
+    QUALITY_ORDER as FULL_QUALITY_ORDER,
+    build_quality_chain,
+    normalize_quality,
+    parse_fallback_mode,
+    quality_rank,
+)
 from .base import BaseMusicPlayer
 
 
@@ -117,11 +130,8 @@ class LxMusic(BaseMusicPlayer):
         name="lx",
         display_name="内置音源",
     )
-    supported_audio_qualities: ClassVar[tuple[str, ...]] = (
-        "128k",
-        "320k",
-        "flac",
-        "flac24bit",
+    supported_audio_qualities: ClassVar[tuple[str, ...]] = tuple(
+        reversed(LX_QUALITY_CHOICES)
     )
 
     DEFAULT_API_BASE = "https://23.254.145.153"
@@ -135,7 +145,7 @@ class LxMusic(BaseMusicPlayer):
     MAX_RESOLVE_ATTEMPTS = 32
     """一次点歌最多解析多少次；跨脚本列表较长时也不会无限重试。"""
 
-    QUALITY_ORDER: ClassVar[tuple[str, ...]] = ("flac24bit", "flac", "320k", "128k")
+    QUALITY_ORDER: ClassVar[tuple[str, ...]] = FULL_QUALITY_ORDER
 
     API_BASE_RE = re.compile(
         r"""(?:const|let|var)?\s*[A-Z0-9_]*API(?:_BASE)?\s*=\s*['"](https?://[^'"]+)['"]""",
@@ -181,12 +191,28 @@ class LxMusic(BaseMusicPlayer):
         "qs": "qq",
         "mg": "qq",
     }
+    # 栖弦脚本 sourceConfig 声明的最新音质上限（低 -> 高）
     QUALITY_LIMITS: ClassVar[dict[str, tuple[str, ...]]] = {
-        "wy": ("128k", "320k", "flac", "flac24bit"),
-        "tx": ("128k", "320k", "flac", "flac24bit"),
-        "kg": ("128k", "320k", "flac", "flac24bit"),
-        "kw": ("128k", "320k", "flac", "flac24bit"),
-        "mg": ("128k", "320k", "flac", "flac24bit"),
+        "wy": (
+            "128k", "320k", "flac", "flac24bit", "hires", "jyeffect",
+            "sky", "atmos", "atmos_plus", "master", "jymaster",
+        ),
+        "tx": (
+            "128k", "320k", "flac", "flac24bit", "hires", "atmos",
+            "atmos_plus", "jyeffect", "sky", "master", "jymaster",
+        ),
+        "kg": (
+            "128k", "320k", "flac", "flac24bit", "hires", "atmos",
+            "master", "jymaster",
+        ),
+        "kw": (
+            "128k", "320k", "flac", "flac24bit", "hires", "atmos",
+            "atmos_plus", "master",
+        ),
+        "mg": (
+            "128k", "320k", "flac", "flac24bit", "hires", "master",
+            "atmos", "atmos_plus",
+        ),
         "qs": ("128k", "320k", "flac"),
     }
     GD_SOURCE_MAP: ClassVar[dict[str, str]] = {
@@ -418,15 +444,23 @@ class LxMusic(BaseMusicPlayer):
 
     def _normalize_quality(self, quality: str | None) -> str:
         """Map caller-facing quality names to LX quality identifiers."""
-        aliases = {"standard": "128k", "high": "320k", "lossless": "flac"}
-        raw = (quality or self.platform_cfg.quality or "flac").strip().lower()
-        return aliases.get(raw, raw)
+        raw = (quality or self.platform_cfg.quality or "flac").strip()
+        return normalize_quality(raw) or "flac"
 
     @staticmethod
     def _quality_at_least(actual: str, required: str) -> bool:
         """Whether ``actual`` quality is at least as good as ``required``."""
-        order = {"128k": 0, "320k": 1, "flac": 2, "flac24bit": 3}
-        return order.get(actual, -1) >= order.get(required, -1)
+        return quality_rank(normalize_quality(actual)) >= quality_rank(
+            normalize_quality(required)
+        )
+
+    def _quality_fallback_mode(self) -> str:
+        """读取音质降级方式（step_by_step / direct_128k / off）。"""
+        settings = getattr(self.cfg, "lx_settings", None)
+        return parse_fallback_mode(
+            getattr(settings, "quality_fallback_mode", None)
+            or getattr(self.platform_cfg, "quality_fallback_mode", None)
+        )
 
     async def _resolve_any(
         self, song: Song, *, platform_order: list[str] | None = None
@@ -499,21 +533,19 @@ class LxMusic(BaseMusicPlayer):
     def _quality_chain(
         self, sub_source: str, preferred: str | None = None
     ) -> list[str]:
-        """Build a descending quality list starting at the preferred value."""
+        """Build a descending quality list starting at the preferred value.
+
+        只在音源声明的档位里选择，并保证不会高于请求音质（不升档）。
+        """
         subscribed = (self._subscription or {}).get("qualities") or {}
-        allowed = tuple(
+        allowed = (
             subscribed.get(sub_source)
             or self.QUALITY_LIMITS.get(sub_source, self.supported_audio_qualities)
         )
-        order = [q for q in self.QUALITY_ORDER if q in allowed]
-        if not order:
-            order = list(self.supported_audio_qualities)
-        head = self._normalize_quality(preferred)
-        if head in order:
-            order = order[order.index(head) :]
-        else:
-            order = [head, *order]
-        return order
+        head = preferred if preferred is not None else getattr(self.platform_cfg, "quality", None)
+        return build_quality_chain(
+            self._normalize_quality(head), allowed, self._quality_fallback_mode()
+        )
 
     async def _resolve_audio_url(
         self, song: Song, params: dict[str, str], quality: str
@@ -718,6 +750,21 @@ class LxMusic(BaseMusicPlayer):
             "types": [{"type": item, "size": ""} for item in qualities],
             "_types": type_map,
         }
+        # 部分脚本（如 QQ 音乐子源）会额外读取这些字段，存在才写入
+        for key in (
+            "strMediaMid",
+            "trackId",
+            "track_id",
+            "musicrid",
+            "albumId",
+            "albumMid",
+            "bvid",
+            "aid",
+            "sid",
+        ):
+            value = identifiers.get(key)
+            if value not in (None, "") and key not in info:
+                info[key] = value
         # LX 脚本常用 `musicInfo.hash ?? musicInfo.songmid ?? musicInfo.id`
         # 取歌曲 ID；空字符串不是 nullish，`??` 会命中它并误判为「无歌曲ID」。
         # 因此只写入真正有值的标识字段，让脚本自然回退到下一个可用 ID。
@@ -753,9 +800,20 @@ class LxMusic(BaseMusicPlayer):
             return cached[1]
 
         script: str | None = None
+        local_id = str(profile.get("local_id") or "").strip()
+        if local_id:
+            store = self._source_store()
+            if store is not None:
+                script = store.read_script(local_id)
+            if script is None:
+                logger.warning(f"LX 本地脚本缺失：{local_id}")
+                return None
+            if len(script.encode("utf-8")) > self.RUNTIME_SCRIPT_MAX_BYTES:
+                logger.warning(f"LX 本地脚本超过 2 MB：{local_id}")
+                return None
         builtin_dir = Path(__file__).resolve().parents[2] / "builtin_lx"
         filename = str(profile.get("file") or "").strip()
-        if filename:
+        if script is None and filename:
             candidate = (builtin_dir / filename).resolve()
             if candidate.parent == builtin_dir.resolve() and candidate.is_file():
                 try:
@@ -1554,10 +1612,9 @@ class LxMusic(BaseMusicPlayer):
 
         api_base = str((parsed or {}).get("api_base") or item.get("api_base") or "")
         card_key = str((parsed or {}).get("card_key") or item.get("card_key") or "")
-        if not api_base and not card_key:
-            logger.warning(f"LX local source has no endpoint: {item.get('id')}")
-            return None
-
+        runtime = str(
+            (parsed or {}).get("runtime") or item.get("runtime") or ""
+        ).strip().lower()
         platforms = (parsed or {}).get("platforms") or tuple(
             str(value).strip().lower() for value in item.get("platforms") or ()
         )
@@ -1566,6 +1623,28 @@ class LxMusic(BaseMusicPlayer):
             for key, values in (item.get("qualities") or {}).items()
             if isinstance(values, list)
         }
+        if runtime == "node":
+            if not qualities:
+                logger.warning(f"LX local runtime script has no qualities: {item.get('id')}")
+                return None
+            return {
+                "id": str(item.get("id") or ""),
+                "local_id": str(item.get("id") or ""),
+                "api_base": "",
+                "card_key": "",
+                "platforms": tuple(platforms) or tuple(qualities),
+                "qualities": qualities,
+                "channels": ["lx_runtime"],
+                "runtime": "node",
+                "script_url": str(parsed.get("homepage") or item.get("source_url") or ""),
+                "name": str(item.get("name") or item.get("id")),
+                "origin": "local",
+                "version": str((parsed or {}).get("version") or item.get("version") or ""),
+            }
+        if not api_base and not card_key:
+            logger.warning(f"LX local source has no endpoint: {item.get('id')}")
+            return None
+
         channels = [
             str(value).strip().lower()
             for value in (parsed or {}).get("channels") or ["toside"]
@@ -1578,6 +1657,7 @@ class LxMusic(BaseMusicPlayer):
             "channels": channels,
             "name": str(item.get("name") or item.get("id")),
             "origin": "local",
+            "version": str((parsed or {}).get("version") or item.get("version") or ""),
         }
 
     def _load_builtin(self, script_id: str | None = None) -> dict | None:
@@ -1750,6 +1830,8 @@ class LxMusic(BaseMusicPlayer):
             "card_key": self._mask_key(card),
             "platforms": platforms,
             "channels": channels,
+            "runtime": str((current or {}).get("runtime") or ""),
+            "version": str((current or {}).get("version") or ""),
             "channel_health": self._channel_health.snapshot(),
             "subscription": subscribed,
             "builtin": str(getattr(self.platform_cfg, "builtin_source", "") or ""),
@@ -1818,6 +1900,10 @@ class LxMusic(BaseMusicPlayer):
                     "api_base": str(item.get("api_base") or ""),
                     "card_key": self._mask_key(str(item.get("card_key") or "")),
                     "platforms": [str(value) for value in item.get("platforms") or ()],
+                    "runtime": str(item.get("runtime") or ""),
+                    "version": str(item.get("version") or ""),
+                    "author": str(item.get("author") or ""),
+                    "source_url": str(item.get("source_url") or ""),
                     "imported_at": int(item.get("imported_at") or 0),
                     "bytes": int(item.get("bytes") or 0),
                     "active": item_id == active,
@@ -1825,11 +1911,15 @@ class LxMusic(BaseMusicPlayer):
             )
         return items
 
-    def import_source(self, name: str, script: str) -> dict[str, Any]:
+    def import_source(self, name: str, script: str, *, source_url: str = "") -> dict[str, Any]:
         """Parse an LX script, store it, and make it the active source.
 
+        Supports both gateway scripts (API_BASE / CARD_KEY / MUSIC_QUALITY)
+        and self-contained LX runtime scripts (sourceConfig / inited.sources).
+
         Raises:
-            ValueError: If the script is empty or carries no service endpoint.
+            ValueError: If the script is empty or has neither an endpoint nor
+                a runtime capability declaration.
         """
         store = self._source_store()
         if store is None:
@@ -1839,27 +1929,92 @@ class LxMusic(BaseMusicPlayer):
             raise ValueError("脚本内容为空")
         parsed = self._parse_subscription(text)
         if parsed is None:
-            raise ValueError("脚本里没有找到 LX 服务地址，无法用于本插件")
+            raise ValueError("脚本里没有找到 LX 服务地址或运行时能力声明，无法用于本插件")
 
-        api_base = str(parsed.get("api_base") or "").rstrip("/")
-        if not api_base:
-            # 只有卡密时沿用当前服务地址，等价于在同一个网关上换一张卡
-            api_base = self._api_base()
+        meta = parse_script_metadata(text)
+        runtime = str(parsed.get("runtime") or "").strip().lower()
+        display_name = (
+            (name or "").strip()
+            or str(meta.get("name") or "").strip()
+            or str(parsed.get("name") or "").strip()
+        )
         platforms = list(parsed.get("platforms") or ()) or list(self.SOURCE_BACKENDS)
         qualities = {
             str(key): [str(value) for value in values]
             for key, values in (parsed.get("qualities") or {}).items()
         }
+        if runtime == "node":
+            if not qualities:
+                raise ValueError("脚本没有声明任何可用平台/音质")
+            api_base = ""
+            card_key = ""
+            platforms = list(qualities)
+        else:
+            api_base = str(parsed.get("api_base") or "").rstrip("/")
+            if not api_base:
+                # 只有卡密时沿用当前服务地址，等价于在同一个网关上换一张卡
+                api_base = self._api_base()
+            card_key = str(parsed.get("card_key") or "")
         item = store.add(
             text,
-            name=name,
+            name=display_name,
             api_base=api_base,
-            card_key=str(parsed.get("card_key") or ""),
+            card_key=card_key,
             platforms=platforms,
             qualities=qualities,
+            runtime=runtime,
+            source_url=source_url,
+            version=str(meta.get("version") or ""),
+            author=str(meta.get("author") or ""),
+            description=str(meta.get("description") or ""),
         )
         self.reset_source()
-        logger.info(f"LX local source imported: {item['name']} -> {api_base}")
+        target = "LX 运行时" if runtime == "node" else api_base
+        logger.info(f"LX local source imported: {item['name']} -> {target}")
+        return item
+
+    async def import_source_url(self, url: str, name: str = "") -> dict[str, Any]:
+        """Download an LX script from an http(s) URL and import it.
+
+        Raises:
+            ValueError: If the URL is invalid, unreachable, or not a script.
+        """
+        target = str(url or "").strip()
+        if not target:
+            raise ValueError("请输入脚本链接")
+        if not is_public_http_url(target):
+            raise ValueError("脚本链接无效或指向本机/内网地址")
+        try:
+            result = await self._request(
+                target,
+                headers={
+                    "User-Agent": "lx-music-request/1.0.0",
+                    "Accept": "text/javascript,application/javascript,*/*",
+                },
+                timeout=15,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 上报可读错误
+            raise ValueError(f"脚本下载失败：{type(exc).__name__}: {exc}") from exc
+        if isinstance(result, dict):
+            # 兼容返回 {script: "..."} / {content: "..."} 的中间层
+            for key in ("script", "content", "js", "body"):
+                if isinstance(result.get(key), str) and result[key].strip():
+                    result = result[key]
+                    break
+        script = result if isinstance(result, str) else ""
+        if not script.strip():
+            raise ValueError("脚本下载失败：返回内容为空")
+        if len(script.encode("utf-8")) > self.RUNTIME_SCRIPT_MAX_BYTES:
+            raise ValueError("脚本超过 2 MB，无法导入")
+        if not looks_like_script(script):
+            raise ValueError("下载内容不是 LX 脚本（可能是网页或错误页）")
+        fallback_name = name
+        if not fallback_name:
+            path = urlparse(target).path
+            fallback_name = Path(path).stem[:40] if path else ""
+        item = self.import_source(fallback_name, script, source_url=target)
         return item
 
     def remove_source(self, item_id: str) -> bool:
@@ -1886,6 +2041,8 @@ class LxMusic(BaseMusicPlayer):
         self._subscription_checked_at = 0.0
         self._cross_cache.clear()
         self._channel_health.reset()
+        if isinstance(self._runtime_script_cache, dict):
+            self._runtime_script_cache.clear()
 
     async def _subscription_text(self, result: object, depth: int = 0) -> str | None:
         """Extract script text from a raw response or a JSON wrapper."""
@@ -1953,7 +2110,20 @@ class LxMusic(BaseMusicPlayer):
         card_match = self.CARD_KEY_RE.search(script)
         quality_match = self.MUSIC_QUALITY_RE.search(script)
         if not api_base and not card_match:
-            return None
+            # 社区 LX 运行时脚本（sourceConfig / inited.sources）没有网关地址，
+            # 由 Node 桥执行；解析出声明的平台与音质后作为本地运行时音源使用。
+            runtime = runtime_profile_from_script(script)
+            if runtime is None:
+                return None
+            meta = parse_script_metadata(script)
+            profile = dict(runtime)
+            profile["name"] = profile.get("name") or meta.get("name", "")
+            for key in ("version", "author", "description", "homepage"):
+                if meta.get(key):
+                    profile[key] = meta[key]
+            profile["api_base"] = ""
+            profile["card_key"] = ""
+            return profile
 
         channels = ["toside"]
         card_key = card_match.group(1).strip() if card_match else ""
@@ -2032,12 +2202,12 @@ class LxMusic(BaseMusicPlayer):
             return parse_strategy(None)
 
     def _plan_qualities(self, requested: str) -> list[str]:
-        """生成计划用的降级音质序列（从请求音质往下，含所有档位）。"""
-        order = list(self.QUALITY_ORDER)
-        head = self._normalize_quality(requested)
-        if head in order:
-            return order[order.index(head) :]
-        return [head, *order]
+        """生成计划用的降级音质序列（不高于请求音质，按配置的降级模式）。"""
+        return build_quality_chain(
+            self._normalize_quality(requested),
+            self.QUALITY_ORDER,
+            self._quality_fallback_mode(),
+        )
 
     def _ordered_scripts(
         self, script_order: list[str], platform_sources: dict[str, str] | None = None
@@ -2103,29 +2273,22 @@ class LxMusic(BaseMusicPlayer):
             self._subscription = previous
             self._subscription_checked_at = previous_checked
 
-    @staticmethod
     def _quality_chain_for_script(
-        profile: dict | None, platform: str, preferred: str
+        self, profile: dict | None, platform: str, preferred: str
     ) -> list[str]:
         """按指定 profile 声明的音质档位生成降级链。
 
         跨脚本时 profile 可能是临时脚本，不能用 self._subscription；
         这里显式接收 profile，缺省回退到类级音质上限。
         """
-        from ..fallback_plan import DEFAULT_PLATFORM_ORDER  # noqa: F401 - 一致性
-
         subscribed = (profile or {}).get("qualities") or {}
-        allowed = tuple(
+        allowed = (
             subscribed.get(platform)
             or self.QUALITY_LIMITS.get(platform, self.supported_audio_qualities)
         )
-        order = [q for q in self.QUALITY_ORDER if q in allowed]
-        if not order:
-            order = list(self.supported_audio_qualities)
-        head = self._normalize_quality(preferred)
-        if head in order:
-            return order[order.index(head):]
-        return [head, *order]
+        return build_quality_chain(
+            self._normalize_quality(preferred), allowed, self._quality_fallback_mode()
+        )
 
     # ---------- LX service helpers ----------
 

@@ -28,6 +28,11 @@ QUALITY_LABELS: dict[str, str] = {
     "hires": "Hi-Res",
     "surround": "杜比全景声",
     "master": "母带",
+    "jymaster": "超清母带",
+    "atmos": "杜比全景声",
+    "atmos_plus": "臻品全景声",
+    "sky": "沉浸环绕声",
+    "jyeffect": "高清臻音",
     "flac24bit": "24bit FLAC",
     "flac": "FLAC",
     "320k": "320kbps",
@@ -184,6 +189,12 @@ class WebController:
                 self.console_lx_import,
                 ["POST"],
                 "Import a local LX source script",
+            ),
+            (
+                "/console/lx/import-url",
+                self.console_lx_import_url,
+                ["POST"],
+                "Import an LX source script from a URL",
             ),
             (
                 "/console/lx/remove",
@@ -1279,6 +1290,34 @@ class WebController:
             logger.exception("LX source import failed")
             return error_response("音源导入失败", status_code=500)
         return json_response({"ok": True, "lx": player.describe_source()})
+
+    async def console_lx_import_url(self):
+        """Download an LX script from an http(s) URL and import it.
+
+        Body: ``{"url": "https://.../source.js", "name": "可选名称"}``。
+        """
+        player = self._lx_player()
+        importer = getattr(player, "import_source_url", None)
+        if not callable(importer):
+            return error_response("内置音源不可用", status_code=404)
+
+        payload = await request.json(default={})
+        if not isinstance(payload, dict):
+            return error_response("invalid payload")
+        url = payload.get("url")
+        name = payload.get("name")
+        if not isinstance(url, str) or not url.strip():
+            return error_response("url is required")
+        if name is not None and not isinstance(name, str):
+            return error_response("name must be a string")
+        try:
+            item = await importer(url.strip(), (name or "").strip()[:40])
+        except ValueError as exc:
+            return error_response(str(exc))
+        except Exception:
+            logger.exception("LX source URL import failed")
+            return error_response("音源导入失败", status_code=500)
+        return json_response({"ok": True, "item": item, "lx": player.describe_source()})
 
     async def console_lx_remove(self):
         """Delete one imported LX script and clear it when it was active."""

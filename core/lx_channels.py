@@ -143,15 +143,30 @@ CHANNEL_SUPPORT: dict[str, dict[str, tuple[str, ...]]] = {
     "qjqq": {"wy": ("128k", "320k", "flac")},
     "xcvts_migu": {"mg": ("128k", "320k", "flac")},
     "netease_free": {"wy": ("128k",)},
-    # LX 运行时脚本自行声明平台与音质；这里给出其常见能力上限，
+    # LX 运行时脚本自行声明平台与音质；这里给出栖弦脚本声明的最新能力上限，
     # 最终仍由脚本的 sourceConfig 与实际返回地址决定。
     "lx_runtime": {
-        "wy": ("128k", "320k", "flac", "flac24bit"),
-        "tx": ("128k", "320k", "flac", "flac24bit"),
-        "kg": ("128k", "320k", "flac", "flac24bit"),
-        "kw": ("128k", "320k", "flac", "flac24bit"),
+        "wy": (
+            "128k", "320k", "flac", "flac24bit", "hires", "jyeffect",
+            "sky", "atmos", "atmos_plus", "master", "jymaster",
+        ),
+        "tx": (
+            "128k", "320k", "flac", "flac24bit", "hires", "atmos",
+            "atmos_plus", "jyeffect", "sky", "master", "jymaster",
+        ),
+        "kg": (
+            "128k", "320k", "flac", "flac24bit", "hires", "atmos",
+            "master", "jymaster",
+        ),
+        "kw": (
+            "128k", "320k", "flac", "flac24bit", "hires", "atmos",
+            "atmos_plus", "master",
+        ),
         "qs": ("128k", "320k", "flac"),
-        "mg": ("128k", "320k", "flac", "flac24bit"),
+        "mg": (
+            "128k", "320k", "flac", "flac24bit", "hires", "master",
+            "atmos", "atmos_plus",
+        ),
     },
     # toside 不在表内：支持范围跟随音源自身声明
 }
@@ -808,14 +823,15 @@ def channels_for(platform: str, quality: str, channels: list[str]) -> list[str]:
 
 def profile_qualities(channels: list[str], platform: str, limits: tuple[str, ...]) -> list[str]:
     """Union of qualities a profile can deliver on a platform, high to low."""
-    order = ("flac24bit", "flac", "320k", "128k")
+    from .quality import QUALITY_ORDER
+
     found = {
         quality
         for name in channels
         for quality in CHANNEL_SUPPORT.get(name, {}).get(platform, ())
         if quality in limits
     }
-    return [quality for quality in order if quality in found]
+    return [quality for quality in QUALITY_ORDER if quality in found]
 
 
 __all__ = [

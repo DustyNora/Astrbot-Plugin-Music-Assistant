@@ -282,6 +282,7 @@ class LxSettings(ConfigNode):
     """Global settings for the single LX music source."""
 
     quality: str | None
+    quality_fallback_mode: str | None
     subscription_url: str | None
     builtin_source: str | None
     api_token: str | None

@@ -785,6 +785,13 @@ function sourceOrigin(lx) {
 }
 
 const LX_QUALITY_LABEL = {
+  master: "母带",
+  jymaster: "超清母带",
+  atmos_plus: "全景声+",
+  atmos: "全景声",
+  sky: "沉浸声",
+  jyeffect: "臻音",
+  hires: "Hi-Res",
   flac24bit: "24bit",
   flac: "无损",
   "320k": "320k",
@@ -799,7 +806,33 @@ const LX_PLATFORM_LABEL = {
   qs: "汽水",
 };
 const LX_PLATFORM_ORDER = ["wy", "tx", "kg", "kw", "mg", "qs"];
-const LX_QUALITY_ORDER = ["flac24bit", "flac", "320k", "128k"];
+const LX_QUALITY_ORDER = [
+  "master",
+  "jymaster",
+  "viper_tape",
+  "atmos_plus",
+  "atmos_2",
+  "atmos",
+  "dolby",
+  "sky",
+  "viper_atmos",
+  "jyeffect",
+  "viper_clear",
+  "flac24bit",
+  "hires",
+  "flac",
+  "wav",
+  "ape",
+  "320k",
+  "256k",
+  "192k",
+  "ogg",
+  "aac",
+  "m4a",
+  "160k",
+  "128k",
+  "96k",
+];
 
 function lxProbeBestQuality(detail) {
   return LX_QUALITY_ORDER.find((quality) => detail?.qualities?.[quality]?.ok) || "";
@@ -1086,7 +1119,11 @@ function lxPanel(lx) {
               (item) => `<div class="lx-item${item.active ? " is-active" : ""}">
                 <div class="lx-main">
                   <div class="name">${esc(item.name)}</div>
-                  <div class="sub mono">${esc(item.api_base || "—")}</div>
+                  <div class="sub mono">${esc(
+                    item.runtime === "node"
+                      ? `LX 运行时${item.version ? ` · v${item.version}` : ""}`
+                      : item.api_base || "—",
+                  )}</div>
                 </div>
                 ${
                   item.active
@@ -1838,15 +1875,23 @@ function importLxSource() {
       </div></div>
     <div class="field"><label>${esc(t("lxName", "名称（可选）"))}</label>
       <input class="input" id="lx-name" maxlength="40" placeholder="${esc(
-        t("lxNamePlaceholder", "留空则用文件名"),
+        t("lxNamePlaceholder", "留空则用文件名或脚本内名称"),
+      )}" /></div>
+    <div class="field"><label>${esc(t("lxScriptUrl", "或从直链导入（.js URL）"))}</label>
+      <input class="input" id="lx-url" type="url" placeholder="${esc(
+        t("lxScriptUrlPlaceholder", "https://example.com/source.js"),
       )}" /></div>
     <p class="note">${esc(
-      t("lxImportNote", "服务地址与卡密从脚本里自动读取，不需要手填；导入后立即启用。"),
+      t(
+        "lxImportNote",
+        "支持服务网关脚本与社区 LX 运行时脚本；服务地址、卡密与音质能力从脚本里自动读取，导入后立即启用。填了链接时优先从链接下载。",
+      ),
     )}</p>`;
   const fileInput = body.querySelector("#lx-file");
   const pick = body.querySelector("#lx-pick");
   const picked = body.querySelector("#lx-picked");
   const nameInput = body.querySelector("#lx-name");
+  const urlInput = body.querySelector("#lx-url");
   let content = "";
   hydrateIcons(body);
 
@@ -1872,22 +1917,28 @@ function importLxSource() {
       label: t("lxImportConfirm", "导入并启用"),
       primary: true,
       action: async () => {
-        if (!content.trim()) {
-          toast(t("lxEmptyFile", "请先选择音源脚本"), true);
+        const url = urlInput.value.trim();
+        if (!url && !content.trim()) {
+          toast(t("lxEmptyFile", "请先选择音源脚本或填写脚本链接"), true);
           return;
         }
         closeDialog();
         toast(t("lxImporting", "正在导入音源…"));
         try {
-          const result = await bridge.apiPost("console/lx/import", {
-            name: nameInput.value.trim(),
-            script: content,
-          });
+          const result = url
+            ? await bridge.apiPost("console/lx/import-url", {
+                url,
+                name: nameInput.value.trim(),
+              })
+            : await bridge.apiPost("console/lx/import", {
+                name: nameInput.value.trim(),
+                script: content,
+              });
           state.data.lx = result?.lx || state.data.lx;
           toast(
             t("lxImported", "已导入并启用「{name}」").replace(
               "{name}",
-              result?.lx?.name || nameInput.value.trim(),
+              result?.lx?.name || result?.item?.name || nameInput.value.trim(),
             ),
           );
           await loadOverview({ silent: true });

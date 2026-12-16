@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 
 from astrbot.api import logger
 
+from .quality import resolve_declared_quality, resolve_source_key
+
 RequestHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
@@ -58,13 +60,20 @@ def is_public_http_url(value: str) -> bool:
 
 
 def _source_supports(init: Any, source: str, quality: str) -> bool:
-    """Require the script's inited event to declare this source and quality."""
+    """Require the script's inited event to declare this source and quality.
+
+    平台与音质都允许别名：例如请求 ``qs`` 而脚本声明 ``sd``，或请求
+    ``jymaster`` 而脚本声明 ``master``；但不会把未声明的更高档位当成支持。
+    """
     if not isinstance(init, dict):
         return False
     sources = init.get("sources")
     if not isinstance(sources, dict):
         return False
     metadata = sources.get(source)
+    if not isinstance(metadata, dict):
+        resolved = resolve_source_key(sources, source)
+        metadata = sources.get(resolved) if resolved else None
     if not isinstance(metadata, dict):
         return False
     actions = metadata.get("actions")
@@ -74,8 +83,7 @@ def _source_supports(init: Any, source: str, quality: str) -> bool:
     if declared is None:
         declared = metadata.get("qualities")
     if isinstance(declared, list) and declared:
-        wanted = quality.strip().lower()
-        if wanted not in {str(item).strip().lower() for item in declared}:
+        if resolve_declared_quality(quality, declared) is None:
             return False
     return True
 

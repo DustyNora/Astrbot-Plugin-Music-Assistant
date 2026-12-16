@@ -19,9 +19,10 @@ from typing import Any
 from astrbot.api import logger
 
 from .lx_channels import RESOLVERS, ChannelContext, channels_for
+from .quality import QUALITY_ORDER as ALL_QUALITY_ORDER, describe_quality, quality_rank
 
 PROBE_KEYWORD = "晴天 周杰伦"
-QUALITY_ORDER: tuple[str, ...] = ("flac24bit", "flac", "320k", "128k")
+QUALITY_ORDER: tuple[str, ...] = ALL_QUALITY_ORDER
 PLATFORM_LABELS: dict[str, str] = {
     "wy": "网易云",
     "tx": "QQ音乐",
@@ -30,11 +31,16 @@ PLATFORM_LABELS: dict[str, str] = {
     "mg": "咪咕",
     "qs": "汽水",
 }
+
+
+def _quality_label(code: str) -> str:
+    """探测结果里用的音质短标签（保留旧四档的中文简写）。"""
+    legacy = {"flac24bit": "24bit", "flac": "无损", "320k": "320k", "128k": "128k"}
+    return legacy.get(code) or describe_quality(code).short
+
+
 QUALITY_LABELS: dict[str, str] = {
-    "flac24bit": "24bit",
-    "flac": "无损",
-    "320k": "320k",
-    "128k": "128k",
+    code: _quality_label(code) for code in QUALITY_ORDER
 }
 MAX_CHANNELS_PER_QUALITY = 3
 PROBE_TIMEOUT = 8.0
@@ -81,13 +87,15 @@ class SourceProbe:
     def pick_best_source(result: dict[str, Any]) -> str | None:
         """从自动匹配结果里选出一个覆盖最广、音质最高的内置音源。
 
-        评分：每个平台按能解析的最高音质打分（128k=1、320k=2、flac=3、
-        flac24bit=4），取各音源所有平台得分之和，最高者胜出；并列时优先
-        覆盖平台更多的那一个。
+        评分：每个平台按能解析的最高音质打分（按统一 rank 顺序，越高越占优），
+        取各音源所有平台得分之和，最高者胜出；并列时优先覆盖平台更多的那一个。
         """
         if not result or not result.get("auto"):
             return None
-        quality_score = {"128k": 1, "320k": 2, "flac": 3, "flac24bit": 4}
+        quality_score = {
+            code: len(QUALITY_ORDER) - index
+            for index, code in enumerate(QUALITY_ORDER)
+        }
         scores: dict[str, tuple[int, int]] = {}
         for source_id, detail in (result.get("sources") or {}).items():
             total = 0
@@ -96,7 +104,10 @@ class SourceProbe:
                 best = 0
                 for quality, entry in (platform_info.get("qualities") or {}).items():
                     if entry.get("ok"):
-                        best = max(best, quality_score.get(quality, 0))
+                        best = max(
+                            best,
+                            quality_score.get(quality) or quality_rank(quality),
+                        )
                 total += best
                 if best:
                     covered += 1
@@ -309,6 +320,38 @@ class SourceProbe:
             timeout=PROBE_TIMEOUT,
         )
         ids = dict(params)
+        runtime_script: str | None = None
+        if str(source.get("runtime") or "").strip().lower() == "node":
+            loader = getattr(player, "_runtime_script", None)
+            runtime_obj = getattr(player, "_runtime", None)
+            runtime_http = getattr(player, "_runtime_http_request", None)
+            if callable(loader) and runtime_obj is not None and callable(runtime_http):
+                try:
+                    runtime_script = await loader(source)
+                except Exception as exc:  # noqa: BLE001 - 探测失败按无链接处理
+                    logger.debug(f"LX probe runtime script load failed: {exc}")
+                if runtime_script:
+                    async def _runtime_hook(
+                        rt_platform: str,
+                        rt_quality: str,
+                        rt_ids: dict[str, Any],
+                        music_info: dict[str, Any],
+                    ) -> str | None:
+                        resolve_ex = getattr(runtime_obj, "resolve_ex", None)
+                        if not callable(resolve_ex):
+                            return None
+                        result = await resolve_ex(
+                            runtime_script,
+                            source=rt_platform,
+                            quality=rt_quality,
+                            music_info=music_info,
+                            request_handler=runtime_http,
+                        )
+                        if isinstance(result, dict):
+                            return str(result.get("url") or "") or None
+                        return str(result or "") or None
+
+                    ctx.runtime = _runtime_hook
 
         allowed = (
             allowed_qualities.get(platform)
@@ -318,6 +361,15 @@ class SourceProbe:
         for quality in QUALITY_ORDER:
             if quality not in allowed:
                 continue
+            if ctx.runtime is not None:
+                info_builder = getattr(player, "_runtime_music_info", None)
+                if callable(info_builder):
+                    try:
+                        ctx.runtime_music_info = info_builder(
+                            song, platform, quality, ids
+                        )
+                    except Exception:  # noqa: BLE001 - 探测时字段不全不影响重试
+                        ctx.runtime_music_info = {}
             candidates = channels_for(platform, quality, channels)
             # 已经验证过能出链接的通道优先，省掉重复撞墙
             candidates.sort(key=lambda name: 0 if name in proven else 1)

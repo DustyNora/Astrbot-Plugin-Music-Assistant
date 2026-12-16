@@ -99,6 +99,11 @@ class LxSourceStore:
         card_key: str,
         platforms: list[str],
         qualities: dict[str, list[str]],
+        runtime: str = "",
+        source_url: str = "",
+        version: str = "",
+        author: str = "",
+        description: str = "",
     ) -> dict[str, Any]:
         """Store a script and select it, replacing an identical earlier import.
 
@@ -117,7 +122,7 @@ class LxSourceStore:
         if item_id not in known and len(index["items"]) >= MAX_SOURCES:
             raise ValueError(f"最多保存 {MAX_SOURCES} 个本地音源，请先删除不需要的")
 
-        item = {
+        item: dict[str, Any] = {
             "id": item_id,
             "name": (name or "").strip()[:40] or f"本地音源 {digest[:4]}",
             "file": f"{item_id}.js",
@@ -127,7 +132,18 @@ class LxSourceStore:
             "qualities": {key: list(values) for key, values in qualities.items()},
             "bytes": len(script.encode("utf-8")),
             "imported_at": int(time.time()),
+            "sha256": hashlib.sha256(script.encode("utf-8")).hexdigest(),
         }
+        for key, value in (
+            ("runtime", runtime),
+            ("source_url", source_url),
+            ("version", version),
+            ("author", author),
+            ("description", description),
+        ):
+            text = str(value or "").strip()
+            if text:
+                item[key] = text[:400]
         self.root.mkdir(parents=True, exist_ok=True)
         self._script_path(item).write_text(script, encoding="utf-8", newline="")
 

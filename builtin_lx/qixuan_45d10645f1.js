@@ -2,7 +2,7 @@
  * @name 栖弦Dev1.1.2蛊
  * @description 全平台多源音源
  * @version 橘子·最后更新·2026-11-19
- * @author
+ * @author 
  */
 const { EVENT_NAMES, request, on, send } = globalThis.lx;
 
@@ -37,22 +37,22 @@ const SIZE_PROBE_TIMEOUT = 5000;         // 体积探测超时：5 秒
 // ============ 🛠️ 核心开关区 ============
 
 // 【子源调试日志】
-const LOG_SUBSOURCE = false;
+const LOG_SUBSOURCE = false; 
 
 // 【跨平台串台校验】
 const STRICT_HOST = false;
 
 // 【音频格式校验】
-const STRICT_SUFFIX = true;
+const STRICT_SUFFIX = true; 
 
 // 【体积校验总开关】
-const ENABLE_SIZE_CHECK = true;
+const ENABLE_SIZE_CHECK = true;  
 
 // 【体积校验日志】
-const LOG_SIZE_CHECK = true;
+const LOG_SIZE_CHECK = true;     
 
 // 【🔥 并发发车时间差（毫秒）】
-const SOURCE_STEP_GAP = 0;
+const SOURCE_STEP_GAP = 0; 
 
 // 【跨平台兜底配置】
 const KW_FALLBACK = { tx: true, wy: true, kg: true, mg: true };
@@ -174,14 +174,14 @@ function hostOk(url, platform) {
 // ============ 严格档格式校验 ============
 function suffixOk(url, quality) {
     const lowUrl = String(url).toLowerCase();
-
+    
     if (lowUrl.indexOf('.mflac') >= 0 || lowUrl.indexOf('mgg') >= 0) {
         return false;
     }
 
     const isLossless = STRICT_LEVELS.indexOf(quality) >= 0;
-    if (!isLossless) return true;
-
+    if (!isLossless) return true; 
+    
     if (quality === 'atmos' || quality === 'atmos_plus') {
         if (lowUrl.indexOf('.mp3') >= 0) return false;
         return true;
@@ -244,7 +244,7 @@ function fmtMB(n) { return (n / 1048576).toFixed(1) + 'M'; }
 
 function expectedSize(mi, quality) {
     if (!mi) return 0;
-
+    
     const aliases = {
         'hires': ['hires', 'flac24bit'],
         'flac24bit': ['flac24bit', 'hires'],
@@ -287,14 +287,14 @@ async function probeUrl(url) {
         const h = (finalRes.headers || {});
         const cr = String(h['content-range'] || '');
         const m = cr.match(/\/(\d+)/);
-
+        
         let size = 0;
         if (m) size = parseInt(m[1], 10);
         else if (h['content-length']) size = parseInt(h['content-length'], 10) || 0;
-
+        
         return { size: size };
-    } catch (e) {
-        return { size: 0 };
+    } catch (e) { 
+        return { size: 0 }; 
     }
 }
 
@@ -427,7 +427,7 @@ function recOk(action, key, ms) {
     const s = stats[action];
     if (!s[key]) s[key] = { ok: 0, fail: 0, ms: 0, n: 0 };
     const e = s[key];
-    if (e.n >= STATS_LIMIT) { e.ok *= .5; e.fail *= .5; e.ms *= .5; e.n *= .5; }
+    if (e.n >= STATS_LIMIT) { e.ok *= .5; e.fail *= .5; e.ms *= .5; e.n *= .5; } 
     e.ok = e.ok * STATS_DECAY + 1;
     e.fail *= STATS_DECAY;
     e.ms = e.ms * STATS_DECAY + (ms || 0);
@@ -451,10 +451,10 @@ function sortByScore(action, list, quality) {
         if (!sb) return 1;
         const ra = sa.ok / (sa.ok + sa.fail + 1);
         const rb = sb.ok / (sb.ok + sb.fail + 1);
-        if (Math.abs(ra - rb) > 0.1) return rb - ra;
+        if (Math.abs(ra - rb) > 0.1) return rb - ra; 
         const msA = sa.n > 0 ? sa.ms / sa.n : Infinity;
         const msB = sb.n > 0 ? sb.ms / sb.n : Infinity;
-        return msA - msB;
+        return msA - msB; 
     });
     return list;
 }
@@ -611,7 +611,7 @@ async function kw_ikun1(mi, q) { return ikun_common(mi, 'kw', q, true); }
 
 const IKUN2_QUALITY = {
     tx: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master'],
-    wy: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master', 'jymaster'],
+    wy: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'atmos_plus', 'master', 'jymaster'], 
     kg: ['128k', '320k', 'flac', 'flac24bit', 'hires', 'atmos', 'master'],
     kw: ['128k', '320k', 'flac', 'flac24bit', 'hires'],
 };
@@ -705,17 +705,17 @@ async function qq_tang(mi, q) {
     if (!r || typeof r !== 'object') throw new Error('tang无响应');
 
     const map = {
-        'master':     'song_play_url_sq',
-        'jymaster':   'song_play_url_sq',
-        'atmos_plus': 'song_play_url_pq',
-        'atmos':      'song_play_url_pq',
-        'jyeffect':   'song_play_url_pq',
-        'sky':        'song_play_url_pq',
-        'flac24bit':  'song_play_url_sq',
-        'hires':      'song_play_url_sq',
-        'flac':       'song_play_url_sq',
-        '320k':       'song_play_url_hq',
-        '128k':       'song_play_url_standard'
+        'master':     'song_play_url_sq',      
+        'jymaster':   'song_play_url_sq',     
+        'atmos_plus': 'song_play_url_pq',      
+        'atmos':      'song_play_url_pq',      
+        'jyeffect':   'song_play_url_pq',      
+        'sky':        'song_play_url_pq',      
+        'flac24bit':  'song_play_url_sq',      
+        'hires':      'song_play_url_sq',     
+        'flac':       'song_play_url_sq',     
+        '320k':       'song_play_url_hq',     
+        '128k':       'song_play_url_standard' 
     };
 
     const field = map.hasOwnProperty(q) ? map[q] : 'song_play_url_sq';
@@ -723,7 +723,7 @@ async function qq_tang(mi, q) {
     if (r[field] && typeof r[field] === 'string' && r[field].trim()) {
         return httpsToHttp(r[field].trim());
     }
-
+    
     throw new Error('tang无 ' + q + ' 链接');
 }
 async function qq_ht(mi, q) {
@@ -737,7 +737,7 @@ async function qq_ht(mi, q) {
 async function qq_nki(mi, q) {
     const mid = idOf(mi, 'tx');
     if (!mid) throw new Error('西瓜糖缺mid');
-
+    
     const r = await httpGet('https://api.nki.pw/API/music_open_api.php', { apikey: NKI_KEY, mid: mid, json: 1 });
     if (!r) throw new Error('西瓜糖无响应');
 
@@ -754,7 +754,7 @@ async function qq_nki(mi, q) {
 
     const u = r[field];
     if (!isValidUrl(u)) throw new Error('西瓜糖无 ' + q + ' 链接');
-
+    
     return httpsToHttp(u);
 }
 async function qq_yx(mi, q) {
@@ -766,11 +766,11 @@ async function qq_yx(mi, q) {
     const mainSinger = singer.split(/[\/&、,，]/)[0].trim();
     const kw = mainSinger ? (title + ' ' + mainSinger) : title;
 
-    const map = {
-        '128k': '1', '192k': '1', '320k': '1',
-        'flac': '4', 'flac24bit': '4',
-        'master': '5', 'jymaster': '5', 'hires': '5',
-        'atmos_plus': '7', 'atmos': '1'
+    const map = { 
+        '128k': '1', '192k': '1', '320k': '1', 
+        'flac': '4', 'flac24bit': '4', 
+        'master': '5', 'jymaster': '5', 'hires': '5', 
+        'atmos_plus': '7', 'atmos': '1' 
     };
     const type = map[q] || '1';
 
@@ -803,7 +803,7 @@ async function qq_yx(mi, q) {
         const item = r1 && r1.data && (Array.isArray(r1.data) ? r1.data[0] : r1.data);
         if (item) {
             const u = pickField(r1, ['data.music', 'data.data.music', 'music', 'playUrl', 'url', 'data.url']);
-            if (u) fallbackUrl = u;
+            if (u) fallbackUrl = u; 
             if (isMatch(item)) {
                 log('  [yx] 🎯 极速命中 | ' + item.song + ' - ' + item.singer);
                 if (fallbackUrl) return fallbackUrl;
@@ -888,7 +888,7 @@ async function tx_ly(mi, q) {
 
     const url = `https://api.vkeys.cn/v2/music/tencent/geturl?mid=${mid}&quality=${quality}`;
     const r = await httpGet(url);
-
+    
     if (!r || r.code !== 200 || !r.data || !r.data.url) {
         throw new Error('落月无URL');
     }
@@ -905,7 +905,7 @@ async function tx_ly2(mi, q) {
     const mid = idOf(mi, 'tx');
     if (!mid) throw new Error('落月缺 mid');
 
-    const map = {
+    const map = { 
         'master': '14',
         'jymaster': '14',
         'atmos_plus': '16',
@@ -916,13 +916,13 @@ async function tx_ly2(mi, q) {
         '320k': '8',
         '128k': '4'
     };
-
+    
     const quality = map[q];
     if (!quality) throw new Error('落月不支持该档位');
 
     const url = `https://api.vkeys.cn/music/tencent/song/link?mid=${mid}&quality=${quality}`;
     const r = await httpGet(url);
-
+    
     if (!r || r.code !== 0 || !r.data || !r.data.url) {
         throw new Error('落月无源');
     }
@@ -942,18 +942,18 @@ async function tx_lzm(mi, q) {
 // ============ 网易云 子源 ============
 async function wy_cy(mi, q) {
     const id = idOf(mi, 'wy');
-    const map = {
-        master: 'jymaster',
+    const map = { 
+        master: 'jymaster', 
         jymaster: 'jymaster',
-        atmos: 'hires',
-        atmos_plus: 'lossless',
+        atmos: 'hires', 
+        atmos_plus: 'lossless', 
         sky: 'lossless',
         jyeffect: 'lossless',
-        hires: 'hires',
-        flac24bit: 'hires',
-        flac: 'lossless',
-        '320k': 'exhigh',
-        '128k': 'standard'
+        hires: 'hires', 
+        flac24bit: 'hires', 
+        flac: 'lossless', 
+        '320k': 'exhigh', 
+        '128k': 'standard' 
     };
     const r = await httpGet('https://www.cunyuapi.top/163music_play', { id: id, quality: map[q] || 'exhigh', api_token: CUNYU_TOKEN });
     const u = r && r.song_file_url;
@@ -979,8 +979,8 @@ async function wy_xt(mi, q) {
     const yz = map[q] || 7;
 
     const url = `https://api.s0o1.com/API/wyy_music/?id=${id}&yz=${yz}`;
-    const res = await httpGet(url);
-
+    const res = await httpGet(url); 
+    
     if (!res || !res.data || !res.data.url) {
         throw new Error('xt 接口未返回 URL');
     }
@@ -1005,8 +1005,8 @@ async function wy_xtv2(mi, q) {
     const level = map[q] || 'lossless';
 
     const url = `https://api.s0o1.com/API/wyy_v2/?action=song&url=${id}&level=${level}&type=json`;
-    const res = await httpGet(url);
-
+    const res = await httpGet(url); 
+    
     if (!res || res.status !== 200 || !res.data || !res.data.url) {
         throw new Error('xtv2 接口未返回 URL');
     }
@@ -1015,18 +1015,18 @@ async function wy_xtv2(mi, q) {
 
 async function wy_nx(mi, q) {
     const id = idOf(mi, 'wy');
-    const map = {
-        master: 'jymaster',
-        jymaster: 'jymaster',
-        atmos: 'jyeffect',
-        atmos_plus: 'lossless',
+    const map = { 
+        master: 'jymaster', 
+        jymaster: 'jymaster', 
+        atmos: 'jyeffect', 
+        atmos_plus: 'lossless', 
         sky: 'lossless',
         jyeffect: 'lossless',
-        hires: 'hires',
-        flac24bit: 'hires',
-        flac: 'lossless',
-        '320k': 'exhigh',
-        '128k': 'standard'
+        hires: 'hires', 
+        flac24bit: 'hires', 
+        flac: 'lossless', 
+        '320k': 'exhigh', 
+        '128k': 'standard' 
     };
     const r = await httpGet('https://mcp.nianxinxz.com/share/ceshi/wy.php', { id: id, level: map[q] || 'exhigh' });
     if (!r || r.code !== 200) throw new Error('念心无数据');
@@ -1037,7 +1037,7 @@ async function wy_nx(mi, q) {
 async function wy_cy2(mi, q) {
     const id = idOf(mi, 'wy');
     if (!id) throw new Error('迟言缺ID');
-
+    
     const songName = (mi && (mi.title || mi.name)) || '';
     const singerName = (mi && (mi.artist || mi.singer)) || '';
     const msg = `${songName} ${singerName}`.trim();
@@ -1072,18 +1072,18 @@ async function wy_cy2(mi, q) {
 
 async function wy_ht(mi, q) {
     const id = idOf(mi, 'wy');
-    const map = {
-        master: 'jymaster',
-        jymaster: 'jymaster',
-        atmos: 'jyeffect',
-        atmos_plus: 'lossless',
+    const map = { 
+        master: 'jymaster', 
+        jymaster: 'jymaster', 
+        atmos: 'jyeffect', 
+        atmos_plus: 'lossless', 
         sky: 'lossless',
         jyeffect: 'lossless',
-        hires: 'hires',
-        flac24bit: 'hires',
-        flac: 'lossless',
-        '320k': 'exhigh',
-        '128k': 'standard'
+        hires: 'hires', 
+        flac24bit: 'hires', 
+        flac: 'lossless', 
+        '320k': 'exhigh', 
+        '128k': 'standard' 
     };
     const r = await httpPost('https://musicserver.haitangw.cc/v1/music/resolve-url', { source: 'wy', rid: id, level: map[q] || 'exhigh' }, { 'User-Agent': 'Mozilla/5.0' });
     const u = pickField(r, ['data.url']);
@@ -1092,50 +1092,50 @@ async function wy_ht(mi, q) {
 }
 async function wy_ht2(mi, q) {
     const id = idOf(mi, 'wy');
-    const map = {
-        'master':     'jymaster',
+    const map = { 
+        'master':     'jymaster', 
         'jymaster':   'jymaster',
-        'atmos':      'sky',
-        'atmos_plus': 'lossless',
+        'atmos':      'sky', 
+        'atmos_plus': 'lossless', 
         'sky':        'sky',
         'jyeffect':   'jyeffect',
-        'hires':      'hires',
+        'hires':      'hires', 
         'flac24bit':  'hires',
-        'flac':       'lossless',
-        '320k':       'exhigh',
-        '128k':       'standard'
+        'flac':       'lossless', 
+        '320k':       'exhigh', 
+        '128k':       'standard' 
     };
     const level = map[q];
     if (!level) throw new Error('海棠(net)不支持 ' + q);
 
-    const r = await httpGet('https://musicapi.haitangw.net/music/wy_song_kw.php',
+    const r = await httpGet('https://musicapi.haitangw.net/music/wy_song_kw.php', 
         { type: 'json', id: id, level: level });
-
+    
     const u = r?.data?.url;
     if (!isValidUrl(u)) throw new Error('海棠(net)无URL');
     return httpsToHttp(u);
 }
 async function wy_ht3(mi, q) {
     const id = idOf(mi, 'wy');
-    const map = {
-        'master':     'jymaster',
+    const map = { 
+        'master':     'jymaster', 
         'jymaster':   'jymaster',
-        'atmos':      'sky',
-        'atmos_plus': 'lossless',
+        'atmos':      'sky', 
+        'atmos_plus': 'lossless', 
         'sky':        'sky',
         'jyeffect':   'jyeffect',
-        'hires':      'hires',
+        'hires':      'hires', 
         'flac24bit':  'hires',
-        'flac':       'lossless',
-        '320k':       'exhigh',
-        '128k':       'standard'
+        'flac':       'lossless', 
+        '320k':       'exhigh', 
+        '128k':       'standard' 
     };
     const level = map[q];
     if (!level) throw new Error('海棠(cc)不支持 ' + q);
 
-    const r = await httpGet('https://music.haitangw.cc/music/wy_song_kw.php',
+    const r = await httpGet('https://music.haitangw.cc/music/wy_song_kw.php', 
         { type: 'json', id: id, level: level });
-
+    
     const u = r?.data?.url;
     if (!isValidUrl(u)) throw new Error('海棠(cc)无URL');
     return httpsToHttp(u);
@@ -1175,17 +1175,17 @@ async function wy_qgg(mi, q) {
 }
 async function wy_nanorocky(mi, q) {
     const id = idOf(mi, 'wy');
-    const map = {
+    const map = { 
         '128k': '128', '320k': '320', flac: '999', flac24bit: '999',
-        hires: '1999', atmos: '2999', master: '9999'
+        hires: '1999', atmos: '2999', master: '9999' 
     };
     const br = map[q] || '320';
     const url = `https://metingapi.nanorocky.top/?server=netease&type=url&br=${br}&id=${id}`;
 
     return new Promise((resolve, reject) => {
-        httpRequest(url, {
-            method: 'GET', timeout: 8000,
-            headers: { 'Range': 'bytes=0-10', 'User-Agent': 'Mozilla/5.0' }
+        httpRequest(url, { 
+            method: 'GET', timeout: 8000, 
+            headers: { 'Range': 'bytes=0-10', 'User-Agent': 'Mozilla/5.0' } 
         }, (err, res) => {
             if (err) return resolve(url);
             if (res.statusCode === 200 || res.statusCode === 206) return resolve(url);
@@ -1196,22 +1196,22 @@ async function wy_nanorocky(mi, q) {
 
 async function wy_bugpk(mi, q) {
     const id = idOf(mi, 'wy');
-    const map = {
-        master: 'jymaster',
-        atmos: 'sky',
-        hires: 'hires',
-        flac24bit: 'lossless',
-        flac: 'lossless',
-        '320k': 'exhigh',
-        '128k': 'standard'
+    const map = { 
+        master: 'jymaster', 
+        atmos: 'sky', 
+        hires: 'hires', 
+        flac24bit: 'lossless', 
+        flac: 'lossless', 
+        '320k': 'exhigh', 
+        '128k': 'standard' 
     };
     const level = map[q] || 'standard';
-
-    const res = await httpRequest(`https://api.bugpk.com/api/163_music?type=json&ids=${id}&level=${level}`, {
-        method: 'GET',
-        timeout: 15000
+    
+    const res = await httpRequest(`https://api.bugpk.com/api/163_music?type=json&ids=${id}&level=${level}`, { 
+        method: 'GET', 
+        timeout: 15000 
     });
-
+    
     if (res.body && res.body.status === 200 && res.body.url) {
         return httpsToHttp(res.body.url);
     }
@@ -1256,16 +1256,16 @@ async function wy_leiz(mi, q) {
     const id = idOf(mi, 'wy');
     const map = {
         'master': 'jymaster', 'jymaster': 'jymaster',
-        'atmos_plus': 'jyeffect', 'atmos': 'jyeffect',
+        'atmos_plus': 'jyeffect', 'atmos': 'jyeffect', 
         'sky': 'sky', 'jyeffect': 'jyeffect',
         'flac24bit': 'hires', 'hires': 'hires',
         'flac': 'lossless', '320k': 'exhigh', '128k': 'standard'
     };
     const level = map[q];
     if (!level) throw new Error('LeiZ不支持');
-
+    
     const jumpUrl = `https://api.bileizhen.top/api/netease?id=${id}&level=${level}`;
-
+    
     return new Promise((resolve, reject) => {
         request(jumpUrl, {
             method: 'GET',
@@ -1284,7 +1284,7 @@ async function wy_kangqi(mi, q) {
     const id = idOf(mi, 'wy');
     const map = {
         'master': 'jymaster', 'jymaster': 'jymaster',
-        'atmos_plus': 'lossless', 'atmos': 'jyeffect',
+        'atmos_plus': 'lossless', 'atmos': 'jyeffect', 
         'sky': 'sky', 'jyeffect': 'jyeffect',
         'flac24bit': 'hires', 'hires': 'hires',
         'flac': 'lossless', '320k': 'exhigh', '128k': 'standard'
@@ -1359,7 +1359,7 @@ async function kg_hyw(mi, q) {
     const hash = idOf(mi, 'kg');
     const map = { master: 'master', hires: 'hires', flac24bit: 'hires', flac: 'flac', '320k': '320k', '128k': '128k' };
     const quality = map[q] || '320k';
-
+    
     const url = 'http://103.79.184.97/api/music/url?source=kg&songId=' + encodeURIComponent(hash) + '&quality=' + encodeURIComponent(quality) + '&key=' + encodeURIComponent(HYW_KEY);
     const res = await httpRequest(url, { method: 'GET', headers: { 'User-Agent': 'Mozilla/5.0', 'X-Card-Key': HYW_KEY }, timeout: 3000 });
     const u = pickField(res.body, ['url', 'data.url']);
@@ -1806,7 +1806,7 @@ async function serialTry(candidates, mi, q, platform, action, totalTimeoutMs) {
     return new Promise(function (resolve, reject) {
         let done = false;
         let activeCount = 0;
-        let firedCount = 0;
+        let firedCount = 0; 
         const totalCount = candidates.length;
         const errors = [];
         const timers = [];
@@ -1861,7 +1861,7 @@ async function serialTry(candidates, mi, q, platform, action, totalTimeoutMs) {
                 return;
             }
 
-            const perTimeout = left;
+            const perTimeout = left; 
             if (!done) log('  🔄 [' + cand.sid + '] 尝试 | ' + q + ' | 剩余总超时 ' + perTimeout + 'ms');
             const t0 = Date.now();
 
@@ -1910,7 +1910,7 @@ async function serialTry(candidates, mi, q, platform, action, totalTimeoutMs) {
             }
             if (STRICT_SUFFIX && !suffixOk(url, q)) {
                 recordFail(cand, '格式不符');
-
+                
                 let suffix = 'unknown';
                 const lowUrl = url.toLowerCase();
                 if (lowUrl.includes('.mflac')) suffix = 'mflac';
@@ -1922,7 +1922,7 @@ async function serialTry(candidates, mi, q, platform, action, totalTimeoutMs) {
                     const match = lowUrl.match(/\.([a-z0-9]+)(?:\?|$)/);
                     if (match) suffix = match[1];
                 }
-
+                
                 log('  🚫 [' + cand.sid + '] 格式不符 ' + q + ' → ' + suffix);
                 return;
             }
@@ -1996,7 +1996,7 @@ async function serialTry(candidates, mi, q, platform, action, totalTimeoutMs) {
                             isInvalid = true;
                         }
                     }
-
+                    
                     if (isInvalid) return;
 
                     if (LOG_SIZE_CHECK) log('  🎯 [' + cand.sid + '] 盲测通过 | 实际: ' + actualMB.toFixed(1) + 'MB (未知预期)');
@@ -2008,11 +2008,11 @@ async function serialTry(candidates, mi, q, platform, action, totalTimeoutMs) {
             recOk(action, scoreKey(cand.sid, q), ms);
             log('  ✅ [' + cand.sid + '] 成功 | ' + q + ' | ' + ms + 'ms | ' + url.slice(0, 120));
             sidMap.set(String(url), cand.sid);
-
-            done = true;
+            
+            done = true; 
             mi.__is_resolved = true;
-            clearTimers();
-            resolve(url);
+            clearTimers(); 
+            resolve(url); 
         }
 
         fireAll();
@@ -2042,7 +2042,7 @@ async function wyGetUrl(mi, quality) {
     const q = isStrict ? quality : PLAY_LEVEL;
     const action = isStrict ? 'download' : 'play';
     const FN_MAP = { wy_cy: wy_cy, wy_cy2: wy_cy2, wy_ikun: wy_ikun, wy_ikun1: wy_ikun1, wy_nx: wy_nx, wy_ht: wy_ht, wy_ht2: wy_ht2, wy_ht3: wy_ht3, wy_hyw: wy_hyw, wy_zddyr: wy_zddyr, wy_qgg: wy_qgg, wy_nanorocky: wy_nanorocky, wy_bugpk: wy_bugpk, wy_xt: wy_xt, wy_xtv2: wy_xtv2, wy_ikun2: wy_ikun2, wy_gdstudio: wy_gdstudio, wy_anime: wy_anime, wy_leiz: wy_leiz, wy_kangqi: wy_kangqi, wy_yutang: wy_yutang, wy_lzm: wy_lzm, sync_kw: sync_kw, sync_tx: sync_tx, sync_wy: sync_wy };
-
+    
     let list = isStrict ? (DOWNLOAD_ORDER.wy[q] || DOWNLOAD_ORDER.wy.flac || []).slice() : PLAY_ORDER.wy.slice();
     list = sortByScore(action, list, q);
     if (!mi.__in_fallback) {
@@ -2050,7 +2050,7 @@ async function wyGetUrl(mi, quality) {
         if (TX_FALLBACK.wy) list.push('sync_tx');
         list.push('sync_wy');
     }
-
+    
     const candidates = [];
     for (let i = 0; i < list.length; i++) {
         if (FN_MAP[list[i]]) candidates.push({ sid: list[i], fn: FN_MAP[list[i]] });

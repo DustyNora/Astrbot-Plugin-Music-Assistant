@@ -20,34 +20,60 @@
         "128k",
         "320k",
         "flac",
-        "flac24bit"
+        "flac24bit",
+        "hires",
+        "jyeffect",
+        "sky",
+        "atmos_plus",
+        "atmos",
+        "master",
+        "jymaster"
       ],
       "tx": [
         "128k",
         "320k",
         "flac",
-        "flac24bit"
+        "flac24bit",
+        "master",
+        "hires",
+        "atmos",
+        "atmos_plus",
+        "jyeffect",
+        "sky",
+        "jymaster"
       ],
       "kg": [
         "128k",
         "320k",
         "flac",
-        "flac24bit"
+        "flac24bit",
+        "hires",
+        "atmos",
+        "master",
+        "jymaster"
       ],
       "kw": [
         "128k",
         "320k",
         "flac",
-        "flac24bit"
+        "flac24bit",
+        "hires",
+        "atmos",
+        "atmos_plus",
+        "master"
       ],
       "mg": [
         "128k",
         "320k",
         "flac",
-        "flac24bit"
+        "flac24bit",
+        "hires",
+        "master",
+        "atmos",
+        "atmos_plus"
       ]
     },
-    "desc": "通过 LX 运行时调用 musicUrl，自动尝试多平台与多条解析线路"
+    "desc": "通过 LX 运行时调用 musicUrl，自动尝试多平台与多条解析线路；支持母带/全景声/Hi-Res 等高音质"
   },
   {
     "id": "hyw_1_3_1",

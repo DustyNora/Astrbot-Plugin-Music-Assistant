@@ -53,8 +53,29 @@ UNICODE_ESCAPE_PATTERN = re.compile(r"\\u([0-9a-fA-F]{4})")
 COMMENT_NOISE_PATTERN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ue000-\uf8ff]")
 COMMENT_EMOJI_PATTERN = re.compile(r"\[[a-zA-Z]+\]e\d+\[/[a-zA-Z]+\]|(?:e\d{6})+")
 
-SELECT_PAGE_SIZE = 10  # 每页候选歌曲数，超出用翻页按钮浏览
+SELECT_PAGE_SIZE = 5  # 每页候选歌曲数，超出用翻页按钮/文字指令浏览
 _COVER_CONCURRENCY = 5
+
+# 文本/图片选歌模式的翻页指令 → 页码增量
+_PAGE_COMMANDS = {
+    "下一页": 1,
+    "下页": 1,
+    "后一页": 1,
+    "next": 1,
+    "n": 1,
+    "+": 1,
+    "上一页": -1,
+    "上页": -1,
+    "前一页": -1,
+    "prev": -1,
+    "p": -1,
+    "-": -1,
+}
+
+
+def parse_page_command(text: str) -> int | None:
+    """解析翻页文字指令，返回页码增量；非翻页指令返回 None。"""
+    return _PAGE_COMMANDS.get(str(text or "").strip().lower())
 
 # 语音条可用格式，同时也是自动模式的尝试顺序：
 # MP3 兼容性最好，失败再退回 QQ 原生更省的 AMR
@@ -399,6 +420,26 @@ class MusicSender:
             )
         event.stop_event()
 
+    async def step_selection_page(
+        self, event: AstrMessageEvent, selection_id: str, delta: int
+    ) -> bool:
+        """按增量翻页（供文本/图片模式的文字指令调用）。
+
+        Returns:
+            Whether a page change was actually performed.
+        """
+        context = self._get_selection(selection_id)
+        if context is None or context.get("handled"):
+            return False
+        pages = self._page_count(len(context["songs"]))
+        if pages <= 1:
+            return False
+        target = context.get("page", 0) + delta
+        if target < 0 or target >= pages:
+            return False
+        await self._goto_selection_page(event, selection_id, target)
+        return True
+
     async def _goto_selection_page(
         self, event: AstrMessageEvent, selection_id: str, page: int
     ) -> None:
@@ -432,14 +473,15 @@ class MusicSender:
             logger.warning(f"Song selection page change failed: {exc}")
             return
         context["message_id"] = message_id
-        # 翻页后重置过期计时，给用户新的点击窗口
+        # 按钮模式原本就有过期计时，翻页后重置给用户新的点击窗口；
+        # 文本/图片模式没有这个计时器，生命周期由 session_waiter 管理。
         old_timer = self._selection_timers.pop(selection_id, None)
         if old_timer is not None:
             old_timer.cancel()
-        context["expires_at"] = time.monotonic() + self.cfg.search_config.timeout
-        self._selection_timers[selection_id] = asyncio.create_task(
-            self._expire_selection(context["event"], selection_id)
-        )
+            context["expires_at"] = time.monotonic() + self.cfg.search_config.timeout
+            self._selection_timers[selection_id] = asyncio.create_task(
+                self._expire_selection(context["event"], selection_id)
+            )
 
     async def finish_selection(
         self,
@@ -555,15 +597,21 @@ class MusicSender:
         page = max(0, min(page, pages - 1))
         start = page * SELECT_PAGE_SIZE
         chunk = songs[start : start + SELECT_PAGE_SIZE]
-        header = "歌曲选择↓"
-        if pages > 1:
-            header = f"歌曲选择↓（第 {page + 1}/{pages} 页）"
+        header = f"歌曲选择↓（第 {page + 1}/{pages} 页）" if pages > 1 else "歌曲选择↓"
         lins = [header]
         for offset, song in enumerate(chunk):
             index = start + offset + 1
             label = song_platform_label(song)
             suffix = f" [{label}]" if label else ""
             lins.append(f"{index}. {song.name} - {song.artists or ''}{suffix}")
+        if pages > 1:
+            tips = []
+            if page > 0:
+                tips.append("上一页")
+            if page < pages - 1:
+                tips.append("下一页")
+            lins.append("")
+            lins.append(f"回复序号选歌；回复 {'/'.join(tips)} 翻页")
         msg = "\n".join(lins)
         return await self.send_selection(event, msg, track=False)
 

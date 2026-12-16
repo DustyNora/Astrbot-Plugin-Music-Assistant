@@ -30,7 +30,7 @@ from .core.model import Playlist, Song
 from .core.music_service import MusicService
 from .core.platform import BaseMusicPlayer
 from .core.public_api import MusicApi
-from .core.sender import MusicSender
+from .core.sender import MusicSender, parse_page_command
 from .core.song_renderer import CardRenderer
 from .core.utils import parse_user_input
 from .core.web_controller import WebController
@@ -514,7 +514,13 @@ class MusicPlugin(Star):
             if not self.sender.is_current_selection(event, selection_id):
                 controller.stop()
                 return
-            index, modes, error = parse_user_input(reply.message_str.strip())
+            user_text = reply.message_str.strip()
+            # 文本/图片选歌模式用文字指令翻页，不结束等待会话
+            delta = parse_page_command(user_text)
+            if delta is not None:
+                await self.sender.step_selection_page(reply, selection_id, delta)
+                return
+            index, modes, error = parse_user_input(user_text)
             if error:
                 await reply.send(reply.plain_result(error))
                 return

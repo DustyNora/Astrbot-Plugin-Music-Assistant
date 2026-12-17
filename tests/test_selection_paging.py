@@ -18,12 +18,63 @@ def _songs(count: int) -> list[Song]:
 
 def _sender() -> MusicSender:
     sender = MusicSender.__new__(MusicSender)
-    sender.cfg = SimpleNamespace(search_config=SimpleNamespace(timeout=20))
+    sender.cfg = SimpleNamespace(
+        search_config=SimpleNamespace(timeout=20),
+        send_config=SimpleNamespace(button_platforms=["qq_official", "telegram"]),
+    )
     return sender
+
+
+def _event(platform: str = "qq_official") -> SimpleNamespace:
+    return SimpleNamespace(get_platform_name=lambda: platform)
 
 
 def _indexes(text: str) -> set[str]:
     return {line.split(". ")[0] for line in text.splitlines() if ". " in line}
+
+
+def _install_components(monkeypatch) -> None:
+    class FakeButton:
+        def __init__(self, id, label, action=None):
+            self.id = id
+            self.label = label
+            self.action = action
+
+        @staticmethod
+        def CallbackAction(*, data):
+            return SimpleNamespace(data=data)
+
+    class FakeActionRow:
+        def __init__(self, buttons, action_timeout=None):
+            self.buttons = buttons
+            self.action_timeout = action_timeout
+
+    class FakeChain:
+        def __init__(self, chain, use_markdown_=None):
+            self.chain = chain
+            self.use_markdown_ = use_markdown_
+
+    monkeypatch.setattr("core.sender.Button", FakeButton)
+    monkeypatch.setattr("core.sender.ActionRow", FakeActionRow)
+    monkeypatch.setattr("core.sender.Plain", lambda text: SimpleNamespace(text=text))
+    monkeypatch.setattr("core.sender.MessageChain", FakeChain)
+
+
+def _text_of(chain) -> str:
+    return "\n".join(c.text for c in chain.chain if hasattr(c, "text"))
+
+
+def _rows_of(chain) -> list:
+    return [c for c in chain.chain if hasattr(c, "buttons")]
+
+
+def _nav_ids(chain) -> list[str]:
+    return [
+        b.id
+        for row in _rows_of(chain)
+        for b in row.buttons
+        if b.id.startswith("music_page")
+    ]
 
 
 def test_page_count() -> None:
@@ -44,67 +95,10 @@ def test_parse_page_command() -> None:
 
 
 @pytest.mark.asyncio
-async def test_text_selection_pages_by_size(monkeypatch) -> None:
-    """文本选择只显示当前页，序号连续，带页码与翻页提示。"""
+async def test_text_selection_markdown_with_buttons(monkeypatch) -> None:
+    """文本选歌走 Markdown 模式：编号列表 + 1~N 按钮 + 下一行上一页/下一页。"""
     sender = _sender()
-    captured: list[str] = []
-
-    async def fake_send_selection(event, text, *, track=True):
-        captured.append(text)
-        return None
-
-    monkeypatch.setattr(sender, "send_selection", fake_send_selection)
-    songs = _songs(SELECT_PAGE_SIZE * 2 + 3)
-    event = SimpleNamespace()
-    pages = sender._page_count(len(songs))
-
-    for page in range(pages):
-        await sender._send_song_selection_text(event, songs, None, page=page)
-
-    for page, text in enumerate(captured):
-        start = page * SELECT_PAGE_SIZE + 1
-        expected = {
-            str(i)
-            for i in range(start, min(start + SELECT_PAGE_SIZE, len(songs) + 1))
-        }
-        assert f"第 {page + 1}/{pages} 页" in text
-        assert _indexes(text) == expected
-
-    # 首页有「下一页」提示、没有「上一页」；末页反之
-    assert "下一页" in captured[0] and "上一页" not in captured[0]
-    assert "上一页" in captured[-1] and "下一页" not in captured[-1]
-    assert "回复序号选歌" in captured[0]
-
-
-@pytest.mark.asyncio
-async def test_button_selection_has_nav_buttons(monkeypatch) -> None:
-    """多页时按钮选择带上一页/下一页导航，序号全局连续。"""
-    sender = _sender()
-
-    class FakeButton:
-        def __init__(self, id, label, action=None):
-            self.id = id
-            self.label = label
-            self.action = action
-
-        @staticmethod
-        def CallbackAction(*, data):
-            return SimpleNamespace(data=data)
-
-    class FakeActionRow:
-        def __init__(self, buttons, action_timeout=None):
-            self.buttons = buttons
-            self.action_timeout = action_timeout
-
-    class FakeChain:
-        def __init__(self, chain):
-            self.chain = chain
-
-    monkeypatch.setattr("core.sender.Button", FakeButton)
-    monkeypatch.setattr("core.sender.ActionRow", FakeActionRow)
-    monkeypatch.setattr("core.sender.Plain", lambda text: SimpleNamespace(text=text))
-    monkeypatch.setattr("core.sender.MessageChain", FakeChain)
-
+    _install_components(monkeypatch)
     chains: list = []
 
     async def fake_portable(event, chain):
@@ -113,27 +107,132 @@ async def test_button_selection_has_nav_buttons(monkeypatch) -> None:
 
     monkeypatch.setattr(sender, "_send_portable_selection", fake_portable)
     songs = _songs(SELECT_PAGE_SIZE * 2 + 3)
-    event = SimpleNamespace()
+    event = _event("qq_official")
     pages = sender._page_count(len(songs))
 
-    def nav_ids(chain) -> list[str]:
-        rows = [c for c in chain.chain if isinstance(c, FakeActionRow)]
-        return [b.id for row in rows for b in row.buttons if b.id.startswith("music_page")]
+    for page in range(pages):
+        await sender._send_song_selection_text(
+            event, songs, None, page=page, selection_id="sel"
+        )
 
-    await sender._send_selection_button_row(event, songs, None, "sel", page=0)
-    assert nav_ids(chains[-1]) == ["music_page_next"]
+    for page, chain in enumerate(chains):
+        assert chain.use_markdown_ is True
+        text = _text_of(chain)
+        start = page * SELECT_PAGE_SIZE + 1
+        expected = {
+            str(i)
+            for i in range(start, min(start + SELECT_PAGE_SIZE, len(songs) + 1))
+        }
+        assert "**歌曲选择↓**" in text
+        assert f"第 {page + 1}/{pages} 页" in text
+        assert _indexes(text) == expected
 
-    await sender._send_selection_button_row(event, songs, None, "sel", page=1)
-    assert nav_ids(chains[-1]) == ["music_page_prev", "music_page_next"]
+        rows = _rows_of(chain)
+        song_buttons = [
+            b for row in rows for b in row.buttons if b.id.startswith("music_select_")
+        ]
+        assert [b.label for b in song_buttons] == [
+            str(i) for i in range(start, min(start + SELECT_PAGE_SIZE, len(songs) + 1))
+        ]
+        # 每行最多 5 个编号按钮，翻页按钮单独占最后一行
+        assert all(len(row.buttons) <= 5 for row in rows[:-1])
+        assert [b.label for b in rows[-1].buttons] == ["上一页", "下一页"]
+        assert _nav_ids(chain) == ["music_page_prev", "music_page_next"]
 
-    mid_rows = [c for c in chains[-1].chain if isinstance(c, FakeActionRow)]
+
+@pytest.mark.asyncio
+async def test_text_selection_fallback_without_buttons(monkeypatch) -> None:
+    """不支持按钮的平台退回 Markdown 文本 + 文字翻页提示。"""
+    sender = _sender()
+    _install_components(monkeypatch)
+    chains: list = []
+
+    async def fake_portable(event, chain):
+        chains.append(chain)
+        return None
+
+    monkeypatch.setattr(sender, "_send_portable_selection", fake_portable)
+    songs = _songs(SELECT_PAGE_SIZE * 2 + 3)
+    event = _event("aiocqhttp")
+    pages = sender._page_count(len(songs))
+
+    await sender._send_song_selection_text(event, songs, None, page=0, selection_id="sel")
+    await sender._send_song_selection_text(
+        event, songs, None, page=pages - 1, selection_id="sel"
+    )
+
+    first, last = chains
+    assert first.use_markdown_ is True
+    assert _rows_of(first) == []
+    assert "下一页" in _text_of(first) and "上一页" not in _text_of(first)
+    assert "回复序号选歌" in _text_of(first)
+    assert "上一页" in _text_of(last) and "下一页" not in _text_of(last)
+
+
+@pytest.mark.asyncio
+async def test_button_selection_has_nav_buttons(monkeypatch) -> None:
+    """按钮选择同样走 Markdown 模式，序号全局连续，底部固定上一页/下一页。"""
+    sender = _sender()
+    _install_components(monkeypatch)
+    chains: list = []
+
+    async def fake_portable(event, chain):
+        chains.append(chain)
+        return "msg-id"
+
+    monkeypatch.setattr(sender, "_send_portable_selection", fake_portable)
+    songs = _songs(SELECT_PAGE_SIZE * 2 + 3)
+    event = _event("qq_official")
+    pages = sender._page_count(len(songs))
+
+    for page in range(pages):
+        await sender._send_selection_button_row(event, songs, None, "sel", page=page)
+        chain = chains[-1]
+        assert chain.use_markdown_ is True
+        assert _nav_ids(chain) == ["music_page_prev", "music_page_next"]
+
+    mid_rows = _rows_of(chains[1])
     song_buttons = [
         b for row in mid_rows for b in row.buttons if b.id.startswith("music_select_")
     ]
     assert song_buttons[0].label == str(SELECT_PAGE_SIZE + 1)  # 全局序号连续
+    assert len(mid_rows) == 3  # 10 个编号按钮占两行 + 1 行翻页
 
-    await sender._send_selection_button_row(event, songs, None, "sel", page=pages - 1)
-    assert nav_ids(chains[-1]) == ["music_page_prev"]
+
+@pytest.mark.asyncio
+async def test_page_callback_ignores_out_of_range(monkeypatch) -> None:
+    """边界页点击上一页/下一页不重发菜单。"""
+    sender = _sender()
+    calls: list = []
+
+    async def fake_goto(ev, sid, page):
+        calls.append(page)
+
+    monkeypatch.setattr(sender, "_goto_selection_page", fake_goto)
+    event = SimpleNamespace(
+        unified_msg_origin="origin",
+        get_sender_id=lambda: "user",
+        get_button_interaction=lambda: SimpleNamespace(
+            action_id="music_page_prev",
+            data={"selection_id": "sel", "page": -1},
+        ),
+        stop_event=lambda: calls.append("stop"),
+    )
+    context = {
+        "event": event,
+        "songs": _songs(SELECT_PAGE_SIZE + 1),
+        "player": None,
+        "page": 0,
+        "mode": "text",
+        "message_id": "m",
+        "handled": False,
+        "expires_at": time.monotonic() + 60,
+    }
+    sender._selection_contexts = {"sel": context}
+    sender._selection_active = {"origin:user": "sel"}
+
+    await sender.handle_selection_button(event)
+    assert calls == ["stop"]
 
 
 @pytest.mark.asyncio

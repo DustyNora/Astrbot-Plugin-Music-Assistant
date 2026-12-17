@@ -1,25 +1,33 @@
 """网易云音乐官方 Web API 音源（支持 Cookie 登录）。"""
 
+import base64
+import hashlib
 import json
+import random
 import re
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlencode, urlparse
 
+import aiohttp
 from astrbot.api import logger
 
 from ..config import PluginConfig
 from ..model import Platform, Playlist, Song
+from ..netease_crypto import encrypt_eapi_params
 from .base import BaseMusicPlayer
 
-# 音质档位由低到高，用于逐级降级
+# 音质档位由低到高，用于逐级降级（对齐官方 eapi level）
 LEVEL_ORDER: tuple[str, ...] = (
     "standard",
     "higher",
     "exhigh",
     "lossless",
     "hires",
-    "surround",
-    "master",
+    "jyeffect",
+    "sky",
+    "jymaster",
+    "vivid",
+    "dolby",
 )
 
 LEVEL_LABELS: dict[str, str] = {
@@ -28,11 +36,14 @@ LEVEL_LABELS: dict[str, str] = {
     "exhigh": "320kbps",
     "lossless": "FLAC",
     "hires": "Hi-Res",
-    "surround": "沉浸声",
-    "master": "超清母带",
+    "jyeffect": "高清环绕声",
+    "sky": "沉浸环绕声",
+    "jymaster": "超清母带",
+    "vivid": "臻音全景声",
+    "dolby": "杜比全景声",
 }
 
-# 配置项取值 -> 官方接口 level
+# 配置项取值（含旧版 master/surround）-> 官方接口 level
 QUALITY_ALIASES: dict[str, str] = {
     "128": "standard",
     "128k": "standard",
@@ -50,15 +61,39 @@ QUALITY_ALIASES: dict[str, str] = {
     "hi-res": "hires",
     "24bit": "hires",
     "flac24bit": "hires",
-    "surround": "surround",
-    "atmos": "surround",
-    "sky": "surround",
-    "全景声": "surround",
-    "沉浸声": "surround",
-    "master": "master",
-    "jymaster": "master",
-    "母带": "master",
+    "jyeffect": "jyeffect",
+    "高清环绕声": "jyeffect",
+    "sky": "sky",
+    "沉浸声": "sky",
+    "沉浸环绕声": "sky",
+    "surround": "sky",
+    "jymaster": "jymaster",
+    "master": "jymaster",
+    "母带": "jymaster",
+    "超清母带": "jymaster",
+    "vivid": "vivid",
+    "臻音全景声": "vivid",
+    "dolby": "dolby",
+    "atmos": "dolby",
+    "全景声": "dolby",
+    "杜比全景声": "dolby",
 }
+
+# 需要 eapi 加密接口才能取到的高等级档位
+EAPI_LEVELS: frozenset[str] = frozenset(
+    {"jyeffect", "sky", "jymaster", "vivid", "dolby"}
+)
+
+EAPI_SONG_URL = "https://interface3.music.163.com/eapi/song/enhance/player/url/v1"
+EAPI_HEADERS: ClassVar[dict[str, str]] = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/2.10.2.200154"
+    ),
+    "Referer": "https://music.163.com/",
+}
+
+_SHORT_LINK_HOSTS: frozenset[str] = frozenset({"163cn.tv", "music.163.com"})
 
 
 class NetEaseMusic(BaseMusicPlayer):
@@ -152,9 +187,74 @@ class NetEaseMusic(BaseMusicPlayer):
 
     @staticmethod
     def _encode_type(level: str) -> str:
-        if level in {"lossless", "hires", "surround", "master"}:
+        # 杜比全景声是 mp4 容器，其余高等级档位用 flac
+        if level == "dolby":
+            return "mp4"
+        if level in {
+            "lossless",
+            "hires",
+            "jyeffect",
+            "sky",
+            "jymaster",
+            "vivid",
+            "surround",
+            "master",
+        }:
             return "flac"
         return "mp3"
+
+    async def _song_url_eapi(self, song_id: str, level: str):
+        """Resolve a playback URL through the encrypted eapi endpoint.
+
+        The plain web API silently downgrades or omits VIP tiers such as
+        ``sky`` / ``jymaster`` / ``vivid`` / ``dolby``.  The eapi endpoint uses
+        an AES-encrypted ``params`` field (see ``core.netease_crypto``) and is
+        the only reliable way to request those levels.
+        """
+        config = {
+            "os": "pc",
+            "appver": "",
+            "osver": "",
+            "deviceId": "pyncm!",
+            "requestId": str(random.randrange(20000000, 30000000)),
+        }
+        payload: dict[str, Any] = {
+            "ids": [song_id],
+            "level": level,
+            "encodeType": self._encode_type(level),
+            "header": json.dumps(config),
+        }
+        if level == "sky":
+            payload["immerseType"] = "c51"
+        params = encrypt_eapi_params(EAPI_SONG_URL, payload)
+        return await self._request(
+            EAPI_SONG_URL,
+            method="POST",
+            data={"params": params},
+            headers=EAPI_HEADERS,
+            cookies=self._request_cookies(),
+        )
+
+    @staticmethod
+    def encrypted_cover_url(pic_id: Any, size: int = 300) -> str | None:
+        """Build the direct cover URL from a numeric NetEase picture ID.
+
+        NetEase hides raw ``pic`` IDs behind an XOR + MD5 + Base64 transform.
+        Some endpoints (notably album details) only expose this ID, so we need
+        the same algorithm to render a usable cover.
+        """
+        if isinstance(pic_id, bool) or not isinstance(pic_id, (int, str)):
+            return None
+        magic = "3go8&$8*3*3h0k(2)2"
+        raw = str(pic_id)
+        mangled = "".join(
+            chr(ord(char) ^ ord(magic[index % len(magic)]))
+            for index, char in enumerate(raw)
+        )
+        digest = hashlib.md5(mangled.encode("utf-8")).digest()
+        encoded = base64.b64encode(digest).decode("ascii")
+        encoded = encoded.replace("/", "_").replace("+", "-")
+        return f"https://p3.music.126.net/{encoded}/{pic_id}.jpg?param={size}y{size}"
 
     @staticmethod
     def _to_song(item: dict[str, Any]) -> Song | None:
@@ -173,6 +273,9 @@ class NetEaseMusic(BaseMusicPlayer):
             names = str(artists)
         album = item.get("al") or item.get("album") or {}
         cover = album.get("picUrl") if isinstance(album, dict) else None
+        if not cover and isinstance(album, dict):
+            cover = NetEaseMusic.encrypted_cover_url(album.get("pic"))
+        cover = cover or item.get("picUrl") or item.get("coverImgUrl")
         duration = item.get("dt") or item.get("duration")
         return Song(
             id=str(song_id),
@@ -237,15 +340,24 @@ class NetEaseMusic(BaseMusicPlayer):
         ids = json.dumps([str(song.id)])
         last_code: Any = None
         for level in self._quality_chain():
-            result = await self._api(
-                "/song/enhance/player/url/v1",
-                params={
-                    "ids": ids,
-                    "level": level,
-                    "encodeType": self._encode_type(level),
-                },
-            )
-            data = result.get("data") if isinstance(result, dict) else None
+            result: Any = None
+            if level in EAPI_LEVELS:
+                try:
+                    result = await self._song_url_eapi(str(song.id), level)
+                except Exception as exc:  # noqa: BLE001 - eapi 失败要降级到普通接口
+                    logger.warning(f"网易云 eapi {level} 档解析失败：{exc}")
+            if not isinstance(result, dict):
+                result = await self._api(
+                    "/song/enhance/player/url/v1",
+                    params={
+                        "ids": ids,
+                        "level": level,
+                        "encodeType": self._encode_type(level),
+                    },
+                )
+            if not isinstance(result, dict) or result.get("code") not in (200, None):
+                continue
+            data = result.get("data")
             item = data[0] if isinstance(data, list) and data else None
             if not isinstance(item, dict):
                 continue
@@ -264,7 +376,11 @@ class NetEaseMusic(BaseMusicPlayer):
                     "FLAC" if bitrate >= 900000 else f"{round(bitrate / 1000)}kbps"
                 )
             else:
-                song.quality = LEVEL_LABELS.get(level)
+                song.quality = LEVEL_LABELS.get(level, level)
+            # 若实际返回档位低于目标档位，用返回的 level 标注真实音质
+            actual_level = item.get("level")
+            if isinstance(actual_level, str) and actual_level in LEVEL_LABELS:
+                song.quality = LEVEL_LABELS[actual_level]
             if level != self._level:
                 logger.info(f"网易云《{song.name}》已降级到 {song.quality} 播放")
             return song
@@ -321,6 +437,86 @@ class NetEaseMusic(BaseMusicPlayer):
 
     # ---------- 歌单 ----------
 
+    async def _resolve_short_link(self, reference: str) -> str:
+        """Follow a NetEase ``163cn.tv`` short link to its destination URL.
+
+        Share links from the mobile app are short URLs; resolving them lets
+        the same ID parsers handle both forms without extra configuration.
+        """
+        value = reference.strip()
+        if not value.startswith(("http://", "https://")):
+            return value
+        host = (urlparse(value).hostname or "").lower()
+        if host not in _SHORT_LINK_HOSTS:
+            return value
+        # Only short-link hosts need a redirect lookup; full music.163.com URLs
+        # are already handled by the synchronous parsers.
+        if host != "163cn.tv":
+            return value
+        try:
+            session = self._get_session()
+            async with session.get(
+                value,
+                headers=self.HEADERS,
+                cookies=self._request_cookies(),
+                allow_redirects=True,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as resp:
+                resolved = str(resp.url)
+                return resolved or value
+        except Exception as exc:  # noqa: BLE001 - 网络失败时保留原始输入
+            logger.warning(f"网易云短链解析失败：{exc}")
+            return value
+
+    @staticmethod
+    def _resource_id(reference: str, kind: str) -> str:
+        """Extract a numeric ID for ``song`` / ``playlist`` / ``album`` links.
+
+        When the URL explicitly declares a different resource type (e.g. a
+        ``/song`` link), no ID is returned for the requested ``kind``.
+        """
+        value = reference.strip()
+        if value.isdigit():
+            return value
+        parsed = urlparse(value)
+        if parsed.scheme in {"http", "https"}:
+            fragment = parsed.fragment
+            fragment_path, _, tail = fragment.partition("?")
+            target = f"{parsed.path}/{fragment_path}"
+            # A different declared resource type means this ID belongs elsewhere.
+            declared = {
+                item
+                for item in ("album", "playlist", "song")
+                if re.search(rf"/{item}(/|\?|$)", target)
+            }
+            if declared and kind not in declared:
+                return ""
+            queries = [parsed.query]
+            if tail:
+                queries.append(tail)
+            for query in queries:
+                found = parse_qs(query).get("id", [""])[0]
+                if found.isdigit():
+                    return found
+            match = re.search(rf"/{kind}/(\d+)", target)
+            if match:
+                return match.group(1)
+            return ""
+        match = re.fullmatch(r"\D*(\d{3,})\D*", value)
+        return match.group(1) if match else ""
+
+    @staticmethod
+    def _link_kind(reference: str) -> str:
+        """Detect the resource type from a NetEase URL path/fragment."""
+        parsed = urlparse(reference.strip())
+        if parsed.scheme not in {"http", "https"}:
+            return ""
+        target = f"{parsed.path}/{parsed.fragment}"
+        for kind in ("album", "playlist", "song"):
+            if re.search(rf"/{kind}(/|\?|$)", target):
+                return kind
+        return ""
+
     @staticmethod
     def _playlist_id(reference: str) -> str:
         """Extract a numeric playlist ID from an ID or NetEase share link."""
@@ -358,8 +554,45 @@ class NetEaseMusic(BaseMusicPlayer):
                 songs.extend(self._extract_songs(items))
         return songs[:limit]
 
+    async def fetch_album(self, reference: str, limit: int = 1000) -> Playlist:
+        """Fetch a public NetEase album as an importable song list."""
+        reference = await self._resolve_short_link(reference)
+        album_id = self._resource_id(reference, "album")
+        if not album_id:
+            raise ValueError("无法识别的网易云专辑 ID 或链接")
+        if not 1 <= limit <= 1000:
+            raise ValueError("专辑导入数量必须在 1 到 1000 之间")
+
+        result = await self._api(f"/v1/album/{album_id}")
+        if not isinstance(result, dict):
+            raise RuntimeError("网易云专辑详情返回异常")
+        album = result.get("album") if isinstance(result.get("album"), dict) else result
+        items = result.get("songs") or album.get("songs") or []
+        songs = self._extract_songs(items)[:limit]
+        if not songs:
+            raise RuntimeError("网易云专辑为空或不可访问")
+
+        cover = album.get("picUrl")
+        if not cover:
+            cover = self.encrypted_cover_url(album.get("pic"))
+        artist = album.get("artist") or {}
+        creator = artist.get("name") if isinstance(artist, dict) else None
+        description = album.get("description")
+        return Playlist(
+            id=album_id,
+            source=self.platform.name,
+            name=str(album.get("name") or f"网易云专辑 {album_id}"),
+            songs=songs,
+            cover_url=cover if isinstance(cover, str) else None,
+            creator=creator if isinstance(creator, str) else None,
+            description=description if isinstance(description, str) else None,
+        )
+
     async def fetch_playlist(self, reference: str, limit: int = 1000) -> Playlist:
-        """Fetch a public NetEase playlist."""
+        """Fetch a public NetEase playlist (or album) share link."""
+        reference = await self._resolve_short_link(reference)
+        if self._link_kind(reference) == "album":
+            return await self.fetch_album(reference, limit)
         playlist_id = self._playlist_id(reference)
         if not playlist_id:
             raise ValueError("无法识别的网易云歌单 ID 或链接")

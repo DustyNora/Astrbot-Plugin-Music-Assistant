@@ -167,3 +167,43 @@ def test_enabled_platforms_join_players_and_duplicates_are_dropped():
     assert cfg.players.platforms() == ["lx", "netease", "qqmusic"]
     assert cfg.players.lx.priority == 1
     assert cfg.players.netease.priority == 4
+
+
+def test_netease_full_quality_chain_and_dolby_encoding():
+    player = NetEaseMusic(_player_config(quality="dolby"))
+    assert player._level == "dolby"
+    chain = player._quality_chain()
+    assert chain[0] == "dolby"
+    assert chain[-1] == "standard"
+    assert {"vivid", "jymaster", "sky", "jyeffect", "hires"}.issubset(chain)
+    assert NetEaseMusic._encode_type("dolby") == "mp4"
+    assert NetEaseMusic._encode_type("vivid") == "flac"
+
+
+@pytest.mark.parametrize(
+    ("reference", "kind", "expected"),
+    [
+        ("https://music.163.com/album?id=12345", "album", "12345"),
+        ("https://music.163.com/#/album?id=678", "album", "678"),
+        ("https://y.music.163.com/m/album/999", "album", "999"),
+        ("https://music.163.com/song?id=456", "album", ""),
+        ("https://music.163.com/playlist?id=111", "playlist", "111"),
+    ],
+)
+def test_netease_resource_id(reference, kind, expected):
+    assert NetEaseMusic._resource_id(reference, kind) == expected
+
+
+def test_netease_link_kind_detects_album():
+    assert NetEaseMusic._link_kind("https://music.163.com/album?id=1") == "album"
+    assert NetEaseMusic._link_kind("https://music.163.com/playlist?id=1") == "playlist"
+    assert NetEaseMusic._link_kind("12345") == ""
+
+
+def test_netease_encrypted_cover_url():
+    player = NetEaseMusic(_player_config())
+    url = player.encrypted_cover_url(123456)
+    assert url and url.startswith("https://p3.music.126.net/")
+    assert url.endswith("/123456.jpg?param=300y300")
+    assert player.encrypted_cover_url(None) is None
+

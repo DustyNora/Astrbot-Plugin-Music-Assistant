@@ -132,6 +132,9 @@ QUALITY_CHIP_LABELS: dict[str, str] = {
     "jyeffect": "臻音",
     "viper_tape": "蝰蛇母带",
     "dolby": "Dolby",
+    "vivid": "Vivid",
+    "dts": "DTS:X",
+    "aicode": "AICodec",
 }
 
 

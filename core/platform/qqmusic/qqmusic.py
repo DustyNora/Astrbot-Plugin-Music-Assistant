@@ -16,6 +16,32 @@ from ...config import PluginConfig
 from ...model import Platform, Playlist, Song
 from ..base import BaseMusicPlayer
 
+# 音质档位 -> (文件前缀, 扩展名)，按档位顺序逐个尝试。
+# 每个档位可有多个候选前缀，取链时按顺序尝试，拿到能播放的链接即停。
+QUALITY_FILE_TYPES: dict[str, tuple[tuple[str, str], ...]] = {
+    "standard": (("M500", "mp3"), ("C400", "m4a"), ("C200", "m4a")),
+    "exhigh": (("M800", "mp3"), ("O800", "ogg"), ("C600", "m4a"), ("O600", "ogg")),
+    "lossless": (("F000", "flac"), ("O801", "ogg"), ("O400", "ogg")),
+    "hires": (("Q000", "flac"), ("Q001", "flac"), ("Q003", "ogg")),
+    "master": (("AI00", "flac"), ("RS01", "flac")),
+    "atmos": (("D004", "mp4"), ("Q001", "flac"), ("Q003", "ogg")),
+    "atmos_plus": (("Q003", "ogg"), ("Q001", "flac")),
+    "dts": (("DT03", "mp4"),),
+    "aicode": (("TL01", "nac"), ("AI00", "flac")),
+}
+
+LEVEL_LABELS: dict[str, str] = {
+    "standard": "128kbps",
+    "exhigh": "320kbps",
+    "lossless": "SQ 无损",
+    "hires": "Hi-Res / 臻品音质",
+    "master": "臻品母带",
+    "atmos": "杜比全景声",
+    "atmos_plus": "臻品全景声",
+    "dts": "DTS:X",
+    "aicode": "AICodec",
+}
+
 # 配置项取值 -> 适配器音质档位
 QUALITY_ALIASES: dict[str, str] = {
     "128": "standard",
@@ -25,26 +51,44 @@ QUALITY_ALIASES: dict[str, str] = {
     "320": "exhigh",
     "320k": "exhigh",
     "exhigh": "exhigh",
+    "ogg": "exhigh",
     "flac": "lossless",
     "lossless": "lossless",
     "无损": "lossless",
+    "sq": "lossless",
+    "f000": "lossless",
     "hires": "hires",
     "hi-res": "hires",
     "24bit": "hires",
     "flac24bit": "hires",
+    "q000": "hires",
     "master": "master",
     "jymaster": "master",
     "母带": "master",
-    # QQ 的全景声文件无法稳定取到，按 24bit 处理
-    "surround": "hires",
-    "atmos": "hires",
-    "sky": "hires",
-    "全景声": "hires",
+    "ai00": "master",
+    "臻品母带": "master",
+    # 全景声档位现在用真实文件前缀尝试，取不到再由降级链回退
+    "surround": "atmos",
+    "atmos": "atmos",
+    "atmos_plus": "atmos_plus",
+    "sky": "atmos_plus",
+    "d004": "atmos",
+    "q003": "atmos_plus",
+    "杜比": "atmos",
+    "全景声": "atmos",
+    "dts": "dts",
+    "dt03": "dts",
+    "aicode": "aicode",
+    "tl01": "aicode",
 }
 
 # 由高到低，决定降级顺序
 QUALITY_ORDER: tuple[str, ...] = (
+    "dts",
     "master",
+    "atmos_plus",
+    "atmos",
+    "aicode",
     "hires",
     "lossless",
     "exhigh",
@@ -63,44 +107,13 @@ class QQMusic(BaseMusicPlayer):
     API_URL = "https://u.y.qq.com/cgi-bin/musicu.fcg"
     SONG_DETAIL_API_URL = "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg"
     supports_playlist_import = True
-    supported_audio_qualities: ClassVar[tuple[str, ...]] = (
-        "standard",
-        "exhigh",
-        "lossless",
-        "hires",
-        "master",
-    )
+    supported_audio_qualities: ClassVar[tuple[str, ...]] = tuple(QUALITY_ORDER)
     LYRIC_API_URL = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
     COMMENTS_API_URL = "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg"
-    QUALITY_FILES: ClassVar[dict[str, tuple[tuple[str, str], ...]]] = {
-        "standard": (("M500", "mp3"),),
-        "exhigh": (("M800", "mp3"),),
-        "lossless": (
-            ("F000", "flac"),
-            ("Q000", "flac"),
-            ("Q001", "flac"),
-            ("O801", "flac"),
-        ),
-        # 24bit 与母带用不同的文件前缀，拿不到时由 _quality_chain 逐级回退
-        "hires": (
-            ("Q001", "flac"),
-            ("Q000", "flac"),
-            ("O801", "flac"),
-            ("F000", "flac"),
-        ),
-        "master": (
-            ("RS01", "flac"),
-            ("Q001", "flac"),
-            ("Q000", "flac"),
-            ("F000", "flac"),
-        ),
-    }
+    # 与模块级文件类型表保持一致，取链时逐前缀尝试
+    QUALITY_FILES: ClassVar[dict[str, tuple[tuple[str, str], ...]]] = QUALITY_FILE_TYPES
     URL_VKEY_FILES: ClassVar[dict[str, tuple[str, str]]] = {
-        "standard": ("C400", "m4a"),
-        "exhigh": ("M800", "mp3"),
-        "lossless": ("F000", "flac"),
-        "hires": ("Q001", "flac"),
-        "master": ("RS01", "flac"),
+        quality: specs[0] for quality, specs in QUALITY_FILE_TYPES.items() if specs
     }
     HEADERS: ClassVar[dict[str, str]] = {
         "User-Agent": (
@@ -687,6 +700,8 @@ class QQMusic(BaseMusicPlayer):
                 "uin": configured_uin,
                 "loginflag": 1 if authst else 0,
                 "platform": "20",
+                # 新版 vkey 服务按 quality 码返回对应档位
+                "quality": self._quality_code(candidate_quality),
             }
             if authst:
                 comm.update({"qq": configured_uin, "authst": authst})
@@ -741,6 +756,7 @@ class QQMusic(BaseMusicPlayer):
                         "uin": configured_uin,
                         "loginflag": 1 if authst else 0,
                         "platform": "20",
+                        "quality": self._quality_code(candidate_quality),
                     },
                 }
             }
@@ -772,6 +788,12 @@ class QQMusic(BaseMusicPlayer):
         if existing_audio_url:
             song.audio_url = existing_audio_url
         return song
+
+    @staticmethod
+    def _quality_code(quality: str) -> str:
+        """Return the QQ Music file-type code for a quality tier."""
+        specs = QUALITY_FILE_TYPES.get(quality) or ()
+        return specs[0][0] if specs else ""
 
     @classmethod
     def _collect_song_items(cls, value: Any, found: list[dict[str, Any]], depth: int = 0) -> None:

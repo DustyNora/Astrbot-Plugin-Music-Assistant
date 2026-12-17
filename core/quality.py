@@ -34,6 +34,7 @@ QUALITY_META: dict[str, QualityInfo] = {
     "atmos_2": QualityInfo("atmos_2", "臻品全景声 2.0", "Atmos 2.0", 910, "audio/flac"),
     "atmos": QualityInfo("atmos", "杜比全景声（Atmos）", "Atmos", 880, "audio/mp4"),
     "dolby": QualityInfo("dolby", "杜比全景声", "Dolby", 870, "audio/mp4"),
+    "vivid": QualityInfo("vivid", "臻音全景声", "Vivid", 865, "audio/mp4"),
     "sky": QualityInfo("sky", "沉浸环绕声", "Sky", 860, "audio/flac"),
     "viper_atmos": QualityInfo("viper_atmos", "蝰蛇全景声", "蝰蛇全景", 850, "audio/flac"),
     "jyeffect": QualityInfo("jyeffect", "高清臻音", "臻音", 820, "audio/flac"),

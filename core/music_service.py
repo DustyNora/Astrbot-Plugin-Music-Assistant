@@ -257,7 +257,12 @@ class MusicService:
         detected: set[str] = set()
         if reference.startswith(("http://", "https://")):
             hostname = (urlparse(reference).hostname or "").lower()
-            if hostname in {"music.163.com", "m.music.163.com"}:
+            if hostname in {
+                "music.163.com",
+                "m.music.163.com",
+                "y.music.163.com",
+                "163cn.tv",
+            }:
                 detected = {"netease", "netease_api"}
             elif hostname == "y.qq.com" or hostname.endswith(".y.qq.com"):
                 detected = {"qqmusic"}

@@ -89,6 +89,18 @@ QQ_OFFICIAL_PLATFORMS: frozenset[str] = frozenset({
     "qq_official_webhook",
     "qq_official_v2",
 })
+# 能渲染 Markdown 文本的平台，与是否支持按钮无关；
+# 其余平台会按纯文本发送，选中文字里的 `**` 等标记会原样显示。
+MARKDOWN_PLATFORMS: frozenset[str] = QQ_OFFICIAL_PLATFORMS | frozenset({
+    "telegram",
+    "lark",
+    "dingtalk",
+    "kook",
+    "discord",
+    "mattermost",
+    "slack",
+    "webchat",
+})
 VOICE_DURATION_LIMIT_SEC = 300
 """QQ 官方语音条时长上限（秒）：超过则预检直接跳过语音，避免反复重试白等。"""
 
@@ -602,7 +614,7 @@ class MusicSender:
         When the platform supports framework buttons the numbered items are
         also exposed as 1~N buttons with a 上一页 / 下一页 row underneath.
         """
-        markdown = self._platform_name(event) in QQ_OFFICIAL_PLATFORMS
+        markdown = self._markdown_supported(event)
         text, page, pages, start = self._selection_page_text(
             songs, page, markdown=markdown
         )
@@ -673,6 +685,18 @@ class MusicSender:
             getattr(self.cfg, "send_config", None), "button_platforms", None
         )
         return bool(platforms) and platform in platforms
+
+    def _markdown_supported(self, event: AstrMessageEvent) -> bool:
+        """Whether the platform renders Markdown formatting (independent of buttons)."""
+        platform = self._platform_name(event)
+        if not platform:
+            return False
+        configured = getattr(
+            getattr(self.cfg, "send_config", None), "markdown_platforms", None
+        )
+        return platform in MARKDOWN_PLATFORMS or (
+            bool(configured) and platform in configured
+        )
 
     def _selection_button_rows(
         self,
@@ -760,7 +784,7 @@ class MusicSender:
         Returns:
             The sent message ID, when available.
         """
-        markdown = self._platform_name(event) in QQ_OFFICIAL_PLATFORMS
+        markdown = self._markdown_supported(event)
         text, page, pages, start = self._selection_page_text(
             songs, page, markdown=markdown
         )

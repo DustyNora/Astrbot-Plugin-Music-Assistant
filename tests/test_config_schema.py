@@ -35,6 +35,7 @@ def test_schema_defaults_cover_every_field() -> None:
     assert cfg.search_config.song_prefixes.strip()
     assert cfg.send_config.voice_format == "auto"
     assert cfg.send_config.lyrics_background == "dynamic"
+    assert "qq_official" in cfg.send_config.markdown_platforms
     assert cfg.lx_settings.quality == "flac"
 
 

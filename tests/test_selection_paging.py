@@ -188,10 +188,38 @@ async def test_text_selection_fallback_without_buttons(monkeypatch) -> None:
 
     first, last = chains
     assert first.use_markdown_ is True
+    assert "**" not in _text_of(first)
     assert _rows_of(first) == []
     assert "下一页" in _text_of(first) and "上一页" not in _text_of(first)
     assert "回复序号选歌" in _text_of(first)
     assert "上一页" in _text_of(last) and "下一页" not in _text_of(last)
+
+
+@pytest.mark.asyncio
+async def test_text_selection_markdown_without_buttons(monkeypatch) -> None:
+    """不支持按钮但支持 Markdown 的平台仍按 Markdown 排版，只去掉按钮。"""
+    sender = _sender()
+    sender.cfg.send_config.button_platforms = ["qq_official"]
+    _install_components(monkeypatch)
+    chains: list = []
+
+    async def fake_portable(event, chain):
+        chains.append(chain)
+        return None
+
+    monkeypatch.setattr(sender, "_send_portable_selection", fake_portable)
+    songs = _songs(SELECT_PAGE_SIZE + 1)
+    event = _event("telegram")
+
+    await sender._send_song_selection_text(event, songs, None, page=0, selection_id="sel")
+
+    chain = chains[-1]
+    text = _text_of(chain)
+    assert chain.use_markdown_ is True
+    assert "**🎵 选一首歌**" in text
+    assert "**1.** 歌1 - 歌手" in text
+    assert _rows_of(chain) == []
+    assert "回复「下一页」翻页" in text
 
 
 @pytest.mark.asyncio

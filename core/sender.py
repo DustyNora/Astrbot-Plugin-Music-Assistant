@@ -616,11 +616,13 @@ class MusicSender:
             # 无按钮平台：保留文字翻页提示
             hints = []
             if page > 0:
-                hints.append("上一页")
+                hints.append("「上一页」")
             if page < pages - 1:
-                hints.append("下一页")
+                hints.append("「下一页」")
             parts = [
-                Plain(text=f"{text}\n\n回复序号选歌；回复 {'/'.join(hints)} 翻页")
+                Plain(
+                    text=f"{text}\n\n回复序号选歌；回复{' 或 '.join(hints)}翻页"
+                )
             ]
         return await self._send_portable_selection(
             event, self._selection_message_chain(parts)
@@ -644,15 +646,16 @@ class MusicSender:
         page = max(0, min(page, pages - 1))
         start = page * SELECT_PAGE_SIZE
         chunk = songs[start : start + SELECT_PAGE_SIZE]
-        header = "**歌曲选择↓**" if markdown else "歌曲选择↓"
+        bold = "**" if markdown else ""
+        lines = [f"{bold}🎵 选一首歌{bold}"]
         if pages > 1:
-            header += f"（第 {page + 1}/{pages} 页）"
-        lines = [header]
+            lines.append(f"第 {page + 1}/{pages} 页 · 共 {len(songs)} 首")
         for offset, song in enumerate(chunk):
             index = start + offset + 1
             label = song_platform_label(song)
-            suffix = f" [{label}]" if label else ""
-            lines.append(f"{index}. {song.name} - {song.artists or ''}{suffix}")
+            title = f"{song.name} - {song.artists}" if song.artists else song.name
+            suffix = f" · {label}" if label else ""
+            lines.append(f"{bold}{index}.{bold} {title}{suffix}")
         return "\n".join(lines), page, pages, start
 
     def _platform_name(self, event: AstrMessageEvent) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from types import SimpleNamespace
 
@@ -30,7 +31,11 @@ def _event(platform: str = "qq_official") -> SimpleNamespace:
 
 
 def _indexes(text: str) -> set[str]:
-    return {line.split(". ")[0] for line in text.splitlines() if ". " in line}
+    return {
+        match.group(1)
+        for line in text.splitlines()
+        if (match := re.match(r"\*{0,2}(\d+)\.\*{0,2} ", line))
+    }
 
 
 def _install_components(monkeypatch) -> None:
@@ -84,6 +89,25 @@ def test_page_count() -> None:
     assert MusicSender._page_count(SELECT_PAGE_SIZE * 2 + 1) == 3
 
 
+def test_selection_text_format() -> None:
+    """选歌文案：标题与歌手/平台用分隔符排版，单页不显示页码行。"""
+    songs = [
+        Song(name="晴天", artists="周杰伦", id="1", source_params={"platform": "tx"}),
+        Song(name="无歌手", id="2"),
+    ]
+    text, page, pages, start = MusicSender._selection_page_text(
+        songs, 0, markdown=True
+    )
+    assert text.splitlines() == [
+        "**🎵 选一首歌**",
+        "**1.** 晴天 - 周杰伦 · QQ音乐",
+        "**2.** 无歌手",
+    ]
+    plain, *_ = MusicSender._selection_page_text(songs, 0)
+    assert plain.splitlines()[0] == "🎵 选一首歌"
+    assert plain.splitlines()[1] == "1. 晴天 - 周杰伦 · QQ音乐"
+
+
 def test_parse_page_command() -> None:
     for cmd in ("下一页", "下页", "next", "n", "+"):
         assert parse_page_command(cmd) == 1
@@ -123,8 +147,9 @@ async def test_text_selection_markdown_with_buttons(monkeypatch) -> None:
             str(i)
             for i in range(start, min(start + SELECT_PAGE_SIZE, len(songs) + 1))
         }
-        assert "**歌曲选择↓**" in text
-        assert f"第 {page + 1}/{pages} 页" in text
+        assert "**🎵 选一首歌**" in text
+        assert f"第 {page + 1}/{pages} 页 · 共 {len(songs)} 首" in text
+        assert f"**{start}.** 歌{start} - 歌手" in text
         assert _indexes(text) == expected
 
         rows = _rows_of(chain)

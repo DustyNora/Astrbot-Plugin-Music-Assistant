@@ -5,6 +5,7 @@ import random
 import re
 import time
 import uuid
+import weakref
 from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
@@ -222,7 +223,11 @@ class MusicSender:
         self._selection_message_ids: dict[str, str | int] = {}
         self._selection_contexts: dict[str, dict[str, Any]] = {}
         self._selection_active: dict[str, str] = {}
-        self._selection_locks: dict[str, asyncio.Lock] = {}
+        # 每个发送者一把互斥锁；用弱引用字典，发送者不再点歌后锁自动回收，
+        # 长期运行不会因为曾经出现过的用户数增长而无限占内存。
+        self._selection_locks: "weakref.WeakValueDictionary[str, asyncio.Lock]" = (
+            weakref.WeakValueDictionary()
+        )
         self._selection_timers: dict[str, asyncio.Task[None]] = {}
         self.voice_memory = VoiceFormatMemory(
             config.data_dir / "voice_formats.json", VOICE_FORMAT_CHOICES
@@ -372,6 +377,8 @@ class MusicSender:
         key = self.selection_key(event)
         if self._selection_active.get(key) == selection_id:
             self._selection_active.pop(key)
+            # 菜单已失效或已选完，顺手清掉这条会话的旧消息追踪，避免长期堆积
+            self._selection_message_ids.pop(key, None)
         self._selection_contexts.pop(selection_id, None)
         timer = self._selection_timers.pop(selection_id, None)
         if timer is not None:
@@ -528,6 +535,24 @@ class MusicSender:
         finally:
             self._clear_selection(context["event"], selection_id)
 
+    # 封面在卡片上最大只画 340pt（按 1 倍设计稿），再大也只会被缩回去；
+    # 解码时直接按最长边 600 截断，既减少 JPEG 解码量也避免多张封面常驻大图。
+    COVER_MAX_SIDE = 600
+
+    @classmethod
+    def _decode_cover(cls, data: bytes) -> PILImage.Image:
+        """解码封面并限制最长边，返回 RGB 图像（可在工作线程中调用）。"""
+        with PILImage.open(BytesIO(data)) as image:
+            # JPEG 可在解码阶段直接按比例降采样，跳过完整分辨率解码
+            image.draft("RGB", (cls.COVER_MAX_SIDE, cls.COVER_MAX_SIDE))
+            rgb = image.convert("RGB")
+        if max(rgb.size) > cls.COVER_MAX_SIDE:
+            rgb.thumbnail(
+                (cls.COVER_MAX_SIDE, cls.COVER_MAX_SIDE),
+                PILImage.Resampling.LANCZOS,
+            )
+        return rgb
+
     async def _build_cover_map(
         self, player: BaseMusicPlayer, cover_urls: list[str]
     ) -> dict[str, PILImage.Image]:
@@ -547,8 +572,10 @@ class MusicSender:
                 async with self._cover_request_slots:
                     data = await player.download_cover(cover_url)
                 if data:
-                    with PILImage.open(BytesIO(data)) as image:
-                        cover_map[cover_url] = image.convert("RGB")
+                    # 图片解码/缩放放到工作线程，避免卡住事件循环
+                    cover_map[cover_url] = await asyncio.to_thread(
+                        self._decode_cover, data
+                    )
             except Exception as exc:
                 logger.warning(f"Failed to load cover {cover_url}: {exc}")
 
@@ -1454,8 +1481,7 @@ class MusicSender:
                 data = await player.download_cover(song.cover_url)
             if not data:
                 return None
-            with PILImage.open(BytesIO(data)) as image:
-                return image.convert("RGB")
+            return await asyncio.to_thread(self._decode_cover, data)
         except Exception as exc:
             logger.debug(f"歌词封面获取失败：{exc}")
             return None

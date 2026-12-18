@@ -52,6 +52,17 @@ class CardRenderer:
     ):
         self.cfg = config
         self.theme = theme or CardTheme()
+        self._fonts: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
+
+    def _load_font(self, font_path: str, size: int) -> ImageFont.FreeTypeFont:
+        """按 (路径, 字号) 缓存字体：列表每次只渲染一次，但字体在进程内可复用。"""
+        key = (font_path, size)
+        font = self._fonts.get(key)
+        if font is None:
+            with Path(font_path).open("rb") as handle:
+                font = ImageFont.truetype(handle, size)
+            self._fonts[key] = font
+        return font
 
     def format_count(self, count: int) -> str:
         if count >= 10000:
@@ -61,13 +72,39 @@ class CardRenderer:
         return str(count)
 
     @staticmethod
-    def _ellipsis(text: str, font: ImageFont.FreeTypeFont, limit: int) -> str:
+    def _trim_with_ellipsis(
+        text: str, font: ImageFont.FreeTypeFont, limit: int
+    ) -> str:
+        """二分查找能放下「前缀 + …」的最长前缀，避免逐字重排文本。"""
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if font.getlength(text[:mid] + "…") <= limit:
+                low = mid
+            else:
+                high = mid - 1
+        return text[:low] + "…"
+
+    @classmethod
+    def _ellipsis(cls, text: str, font: ImageFont.FreeTypeFont, limit: int) -> str:
         """按像素宽度截断并补省略号。"""
         if font.getlength(text) <= limit:
             return text
-        while text and font.getlength(text + "…") > limit:
-            text = text[:-1]
-        return text + "…"
+        return cls._trim_with_ellipsis(text, font, limit)
+
+    @staticmethod
+    def _fit_prefix(
+        text: str, font: ImageFont.FreeTypeFont, limit: int
+    ) -> int:
+        """返回最长且宽度不超过 limit 的前缀长度（至少 1 个字符）。"""
+        low, high = 1, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if font.getlength(text[:mid]) <= limit:
+                low = mid
+            else:
+                high = mid - 1
+        return low
 
     def _fit_title(
         self,
@@ -86,16 +123,11 @@ class CardRenderer:
                 rows.append(rest)
                 rest = ""
                 break
-            cut = len(rest)
-            while cut > 1 and font.getlength(rest[:cut]) > limit:
-                cut -= 1
+            cut = self._fit_prefix(rest, font, limit)
             rows.append(rest[:cut])
             rest = rest[cut:]
         if rest and rows:
-            last = rows[-1]
-            while last and font.getlength(last + "…") > limit:
-                last = last[:-1]
-            rows[-1] = last + "…"
+            rows[-1] = self._trim_with_ellipsis(rows[-1], font, limit)
         elif len(rows) > 1 and font.getlength(rows[-1]) < limit * 0.55:
             # 末行只剩一两个字时从上一行借点字，避免出现孤零零的「)」
             tail = rows[-1]
@@ -143,12 +175,16 @@ class CardRenderer:
         )
         return mask
 
-    def _card_bg(self, cover: Image.Image | None) -> tuple[int, int, int]:
+    def _card_bg(
+        self,
+        cover: Image.Image | None,
+        color_cache: dict[int, tuple[int, int, int]] | None = None,
+    ) -> tuple[int, int, int]:
         """卡片底色：白底轻混一点封面主色，和背景呼应。"""
         base = (255, 255, 255)
         if cover is None:
             return base
-        red, green, blue = self._dominant(cover)
+        red, green, blue = self._dominant(cover, color_cache)
         tint = tint_from(red, green, blue, sat_cap=0.12)
         return tuple(int(base[i] + (tint[i] - base[i]) * 0.55) for i in range(3))  # type: ignore[return-value]
 
@@ -160,15 +196,17 @@ class CardRenderer:
         font: ImageFont.FreeTypeFont,
         overlay: Image.Image,
         mask: Image.Image,
+        color_cache: dict[int, tuple[int, int, int]] | None = None,
     ) -> Image.Image:
         theme = self.theme
         try:
             pic_url = str(media.get("cover") or media.get("pic") or "")
-            thumb = cover_map.get(pic_url)
+            source = cover_map.get(pic_url)
+            thumb = source
             card = Image.new(
                 "RGBA",
                 (theme.card_width, theme.card_height),
-                self._card_bg(thumb),
+                self._card_bg(source, color_cache),
             )
             draw = ImageDraw.Draw(card)
 
@@ -179,7 +217,11 @@ class CardRenderer:
                     "#e5e5e5",
                 )
             elif thumb.size != (theme.card_width, theme.thumb_height):
-                thumb = thumb.resize((theme.card_width, theme.thumb_height))
+                # 封面要缩到 220 宽显示，HAMMING 下采样既清晰又比 BICUBIC 快近一半
+                thumb = thumb.resize(
+                    (theme.card_width, theme.thumb_height),
+                    Image.Resampling.HAMMING,
+                )
             card.paste(thumb, (0, 0))
 
             card.paste(
@@ -228,7 +270,9 @@ class CardRenderer:
                     quality,
                     (chip_x, chip_y),
                     font,
-                    accent=vivid_accent(self._dominant(thumb), dark_bg=True),
+                    accent=vivid_accent(
+                    self._dominant(source or thumb, color_cache), dark_bg=True
+                ),
                 )
 
             title_limit = theme.card_width - 16
@@ -273,19 +317,36 @@ class CardRenderer:
             )
 
     @staticmethod
-    def _dominant(image: Image.Image) -> tuple[int, int, int]:
-        """取一张封面最有代表性的主色（量化色块中挑最鲜艳的一簇）。"""
-        return dominant_color(image)
+    def _dominant(
+        image: Image.Image,
+        cache: dict[int, tuple[int, int, int]] | None = None,
+    ) -> tuple[int, int, int]:
+        """取一张封面最有代表性的主色（量化色块中挑最鲜艳的一簇）。
+
+        同一次渲染里同一张封面会被底色、画布调色和音质徽章各取一次色，
+        传入 ``cache`` 可复用结果，避免重复缩放与量化。
+        """
+        if cache is None:
+            return dominant_color(image)
+        key = id(image)
+        color = cache.get(key)
+        if color is None:
+            color = dominant_color(image)
+            cache[key] = color
+        return color
 
     def _canvas_palette(
-        self, media_list: list, cover_map: dict[str, Image.Image]
+        self,
+        media_list: list,
+        cover_map: dict[str, Image.Image],
+        color_cache: dict[int, tuple[int, int, int]] | None = None,
     ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
         """用候选歌曲的封面混出背景渐变：顶部近乎白，底部淡淡的封面色调。"""
         colors = []
         for media in media_list:
             image = cover_map.get(str(media.get("cover") or media.get("pic") or ""))
             if image is not None:
-                colors.append(self._dominant(image))
+                colors.append(self._dominant(image, color_cache))
         if not colors:
             return (246, 246, 247), (239, 240, 242)
 
@@ -324,18 +385,18 @@ class CardRenderer:
         jpeg_quality: int,
     ) -> bytes:
         theme = self.theme
-        # Load the font and static masks once for this render so they do not stay resident.
-        font = theme.load_font(str(self.cfg.font_path))
+        font = self._load_font(str(self.cfg.font_path), theme.font_size)
         overlay = self._build_overlay(theme)
         mask = self._build_card_mask(theme)
 
         per_row = max(1, self.cfg.search_config.cards_per_row)
         num_rows = max(1, (len(media_list) + per_row - 1) // per_row)
+        color_cache: dict[int, tuple[int, int, int]] = {}
         total_width = per_row * theme.card_width + (per_row + 1) * theme.margin
         row_height = theme.card_height + 2 * theme.margin
         total_height = num_rows * row_height
 
-        top, bottom = self._canvas_palette(media_list, cover_map)
+        top, bottom = self._canvas_palette(media_list, cover_map, color_cache)
         canvas = self._gradient(total_width, total_height, top, bottom)
         for i, media in enumerate(media_list):
             card = self._draw_card_sync(
@@ -345,6 +406,7 @@ class CardRenderer:
                 font=font,
                 overlay=overlay,
                 mask=mask,
+                color_cache=color_cache,
             )
             row_idx, col_idx = divmod(i, per_row)
             x = theme.margin + col_idx * (theme.card_width + theme.margin)

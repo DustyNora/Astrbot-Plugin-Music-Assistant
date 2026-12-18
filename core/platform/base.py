@@ -68,6 +68,10 @@ class BaseMusicPlayer(ABC):
     """音频缓存目录的体积上限，超出后按最旧优先清理。"""
     AUDIO_CACHE_MAX_FILES = 80
     """音频缓存目录的文件数上限，防止大量短音频撑爆句柄。"""
+    AUDIO_CACHE_SUFFIXES: ClassVar[tuple[str, ...]] = (
+        ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".amr", ".silk", ".aiff",
+    )
+    """音频缓存文件可能的后缀，与 audio_tools 的格式后缀表保持一致。"""
 
     AUDIO_PROBE_BYTES = 2048
     """下载前只拉这么多字节，用来校验状态码与音频头。"""
@@ -337,8 +341,13 @@ class BaseMusicPlayer(ABC):
             return cached[1], cached[2]
 
         ok, reason = await self._probe_once(url)
-        if len(cache) > 128:
-            cache.clear()
+        if len(cache) >= 128:
+            # 先淘汰已过期项，仍超限再按插入顺序淘汰最旧项，避免整表清空
+            expired = [key for key, entry in cache.items() if entry[0] <= now]
+            for key in expired:
+                cache.pop(key, None)
+            while len(cache) >= 128:
+                cache.pop(next(iter(cache)))
         cache[url] = (now + self.AUDIO_PROBE_TTL, ok, reason)
         return ok, reason
 
@@ -461,57 +470,71 @@ class BaseMusicPlayer(ABC):
     def _audio_cache_name(self, song: Song, suffix: str) -> str:
         """构造音频缓存文件名：平台 + 歌曲 ID + 链接指纹，保证同名同内容。"""
         url_hash = hashlib.md5((song.audio_url or "").encode()).hexdigest()[:8]
-        song_id = (song.id or "unknown").replace(os.sep, "_")[:60]
+        song_id = self._sanitize_cache_id(song.id)
         return f"audio_{self.platform.name}_{song_id}_{url_hash}{suffix}"
+
+    @staticmethod
+    def _sanitize_cache_id(song_id: str | None) -> str:
+        """歌曲 ID 可能带有路径分隔符，统一替换，避免生成子目录或跨平台行为不一致。"""
+        return (song_id or "unknown").replace("/", "_").replace("\\", "_")[:60]
 
     def _audio_cache_lookup(self, song: Song, cache_dir: Path) -> Path | None:
         """查找已缓存的音频文件；不存在或为空时返回 None。
 
         按「平台 + 歌曲 ID + 链接指纹」精确匹配：同一首歌换了解析链接
         （链接过期重新解析）或请求了不同音质时，不会命中旧条目。
+        缓存文件名由 :meth:`_audio_cache_name` 生成，后缀只可能是已知格式，
+        因此直接按候选后缀逐个探测，无需扫描整个缓存目录。
         """
         if not (song.id and song.audio_url):
             return None
         url_hash = hashlib.md5(song.audio_url.encode()).hexdigest()[:8]
-        pattern = f"audio_{self.platform.name}_{song.id}_{url_hash}.*"
-        try:
-            for cached in cache_dir.glob(pattern):
+        song_id = self._sanitize_cache_id(song.id)
+        prefix = f"audio_{self.platform.name}_{song_id}_{url_hash}"
+        for suffix in self.AUDIO_CACHE_SUFFIXES:
+            try:
+                cached = cache_dir / f"{prefix}{suffix}"
                 if cached.is_file() and cached.stat().st_size > 0:
                     return cached
-        except OSError:
-            pass
+            except OSError:
+                continue
         return None
 
     def _prune_audio_cache(self, cache_dir: Path) -> None:
         """缓存超出体积/数量上限时，按修改时间从旧到新清理。"""
         try:
-            entries = [
-                (path, path.stat())
-                for path in cache_dir.glob("audio_*")
-                if path.is_file()
-            ]
+            with os.scandir(cache_dir) as iterator:
+                entries: list[tuple[str, int, float]] = []
+                total = 0
+                for entry in iterator:
+                    if not entry.name.startswith("audio_"):
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        stat = entry.stat()
+                    except OSError:
+                        continue
+                    entries.append((entry.path, stat.st_size, stat.st_mtime))
+                    total += stat.st_size
         except OSError:
             return
-        total = sum(stat.st_size for _, stat in entries)
-        if (
-            len(entries) <= self.AUDIO_CACHE_MAX_FILES
-            and total <= self.AUDIO_CACHE_MAX_BYTES
-        ):
+        max_files = self.AUDIO_CACHE_MAX_FILES
+        max_bytes = self.AUDIO_CACHE_MAX_BYTES
+        if len(entries) <= max_files and total <= max_bytes:
             return
-        entries.sort(key=lambda item: item[1].st_mtime)
-        for path, stat in entries:
-            if (
-                len(entries) <= self.AUDIO_CACHE_MAX_FILES
-                and total <= self.AUDIO_CACHE_MAX_BYTES
-            ):
+        entries.sort(key=lambda item: item[2])
+        remaining = len(entries)
+        for path, size, _mtime in entries:
+            if remaining <= max_files and total <= max_bytes:
                 break
             try:
-                path.unlink(missing_ok=True)
-                total -= stat.st_size
-                entries.pop(0)
-                logger.debug(f"清理音频缓存：{path.name}")
+                os.unlink(path)
             except OSError:
-                break
+                continue
+            total -= size
+            remaining -= 1
+            logger.debug(f"清理音频缓存：{path}")
 
     def _download_headers(self, url: str) -> dict[str, str]:
         """补齐音频下载请求头，按 CDN 域名带上来源页。"""

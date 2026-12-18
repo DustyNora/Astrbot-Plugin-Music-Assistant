@@ -216,6 +216,8 @@ class LyricsRenderer:
             )
         self.theme = theme or LyricsTheme()
         self._fonts: dict[int, ImageFont.FreeTypeFont] = {}
+        self._glow_masks: dict[tuple[int, int, float], Image.Image] = {}
+        self._cover_masks: dict[tuple[int, int], Image.Image] = {}
 
     # ---------- 字体 ----------
 
@@ -292,11 +294,24 @@ class LyricsRenderer:
 
         lines: list[str] = []
         current = ""
-        for char in text:
-            candidate = current + char
-            if font.getlength(candidate) <= limit:
-                current = candidate
-                continue
+        rest = text
+        while rest:
+            if font.getlength(current + rest) <= limit:
+                current += rest
+                break
+            # 二分查找还能塞进当前行的最长前缀，避免逐字反复排版整行
+            low, high = 0, len(rest)
+            while low < high:
+                mid = (low + high + 1) // 2
+                if font.getlength(current + rest[:mid]) <= limit:
+                    low = mid
+                else:
+                    high = mid - 1
+            if low:
+                current += rest[:low]
+                rest = rest[low:]
+            char = rest[0]
+            rest = rest[1:]
             if char == " " and current:
                 lines.append(current)
                 current = ""
@@ -351,11 +366,39 @@ class LyricsRenderer:
         )
         radius = max(4.0, min(sw, sh) * 0.12)
         blurred = fitted.filter(ImageFilter.GaussianBlur(radius=radius))
+        # 已模糊的小图放大，BILINEAR 足够平滑且比 BICUBIC 快
         blurred = blurred.crop((pad, pad, pad + sw, pad + sh)).resize(
-            (width, height), Image.Resampling.BICUBIC
+            (width, height), Image.Resampling.BILINEAR
         )
         scrim = Image.new("RGB", (width, height), bottom)
         return Image.blend(blurred, scrim, self.theme.blur_scrim)
+
+    def _glow_mask(
+        self, width: int, height: int, scale: float
+    ) -> Image.Image:
+        """生成顶部椭圆柔光遮罩（L 模式，值域 0~40），按画布尺寸缓存。
+
+        遮罩形状只与画布尺寸和缩放有关，与封面色无关，可以跨次渲染复用；
+        低分辨率绘制并模糊后再放大，模糊像素只有整张画布的约 1/64。
+        """
+        key = (width, height, round(scale, 3))
+        mask = self._glow_masks.get(key)
+        if mask is None:
+            factor = 8
+            gw = max(8, width // factor)
+            gh = max(8, height // factor)
+            mask = Image.new("L", (gw, gh), 0)
+            ImageDraw.Draw(mask).ellipse(
+                (-gw // 3, -gh // 2, gw + gw // 3, gh // 2),
+                fill=40,
+            )
+            mask = mask.filter(
+                ImageFilter.GaussianBlur(max(1, round(90 * scale / factor)))
+            )
+            if len(self._glow_masks) >= 8:
+                self._glow_masks.clear()
+            self._glow_masks[key] = mask
+        return mask
 
     # ---------- 绘图辅助 ----------
 
@@ -368,16 +411,40 @@ class LyricsRenderer:
         opacity: int = 120,
         offset: int = 10,
     ) -> None:
-        """在 base 上叠加一层柔和投影，提升封面/卡片的层次感。"""
+        """在 base 上叠加一层柔和投影，提升封面/卡片的层次感。
+
+        只在阴影包围盒（含模糊扩散半径）内建图层与做模糊，再按 dest 合成，
+        避免每次投影都分配并模糊整张画布。
+        """
         x0, y0, x1, y1 = box
-        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        pad = blur * 3
+        left = max(0, x0 - pad)
+        top = max(0, y0 + offset - pad)
+        right = min(base.width, x1 + pad + 1)
+        bottom = min(base.height, y1 + offset + pad + 1)
+        if right <= left or bottom <= top:
+            return
+        w, h = right - left, bottom - top
+        # 柔和投影本身没有高频细节：直接在 1/2 尺寸建图层并模糊，再放大合成，
+        # 省掉整块投影包围盒的分配与降采样，模糊计算量也降到约 1/4。
+        scale = 2 if blur >= 8 and w >= 32 and h >= 32 else 1
+        sw, sh = max(1, w // scale), max(1, h // scale)
+        fx, fy = w / sw, h / sh
+        layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         ImageDraw.Draw(layer).rounded_rectangle(
-            (x0, y0 + offset, x1, y1 + offset),
-            radius=radius,
+            (
+                round((x0 - left) / fx),
+                round((y0 + offset - top) / fy),
+                round((x1 - left) / fx),
+                round((y1 + offset - top) / fy),
+            ),
+            radius=max(1, round(radius / max(fx, fy))),
             fill=(0, 0, 0, opacity),
         )
-        layer = layer.filter(ImageFilter.GaussianBlur(blur))
-        base.alpha_composite(layer)
+        layer = layer.filter(ImageFilter.GaussianBlur(max(0.5, blur / max(fx, fy))))
+        if scale > 1:
+            layer = layer.resize((w, h), Image.Resampling.BILINEAR)
+        base.alpha_composite(layer, dest=(left, top))
 
     @staticmethod
     def _layer_rect(
@@ -388,12 +455,37 @@ class LyricsRenderer:
         outline: tuple[int, ...] | None = None,
         width: int = 1,
     ) -> None:
-        """在独立透明图层上画圆角矩形再合成，避免半透明色在 JPEG 转换时丢失。"""
-        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        """在独立透明图层上画圆角矩形再合成，避免半透明色在 JPEG 转换时丢失。
+
+        图层只覆盖矩形自身大小，不再按整张画布分配。
+        """
+        x0, y0, x1, y1 = box
+        w, h = x1 - x0 + 1, y1 - y0 + 1
+        if w <= 0 or h <= 0:
+            return
+        layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         ImageDraw.Draw(layer).rounded_rectangle(
-            box, radius=radius, fill=fill, outline=outline, width=width
+            (0, 0, w - 1, h - 1),
+            radius=radius,
+            fill=fill,
+            outline=outline,
+            width=width,
         )
-        base.alpha_composite(layer)
+        base.alpha_composite(layer, dest=(x0, y0))
+
+    def _cover_mask(self, size: int, radius: int) -> Image.Image:
+        """封面圆角遮罩，按尺寸缓存复用，避免每次渲染重新绘制。"""
+        key = (size, radius)
+        mask = self._cover_masks.get(key)
+        if mask is None:
+            mask = Image.new("L", (size, size), 0)
+            ImageDraw.Draw(mask).rounded_rectangle(
+                (0, 0, size - 1, size - 1), radius=radius, fill=255
+            )
+            if len(self._cover_masks) >= 8:
+                self._cover_masks.clear()
+            self._cover_masks[key] = mask
+        return mask
 
     def _paste_cover(
         self,
@@ -403,18 +495,15 @@ class LyricsRenderer:
         size: int,
         radius: int,
     ) -> None:
-        thumb = cover.convert("RGB")
+        thumb = cover if cover.mode == "RGB" else cover.convert("RGB")
         side = min(thumb.size)
-        left = (thumb.width - side) // 2
-        upper = (thumb.height - side) // 2
-        thumb = thumb.crop((left, upper, left + side, upper + side)).resize(
-            (size, size), Image.Resampling.LANCZOS
-        )
-        mask = Image.new("L", (size, size), 0)
-        ImageDraw.Draw(mask).rounded_rectangle(
-            (0, 0, size - 1, size - 1), radius=radius, fill=255
-        )
-        canvas.paste(thumb, box, mask)
+        if thumb.width != thumb.height:
+            left = (thumb.width - side) // 2
+            upper = (thumb.height - side) // 2
+            thumb = thumb.crop((left, upper, left + side, upper + side))
+        if thumb.size != (size, size):
+            thumb = thumb.resize((size, size), Image.Resampling.LANCZOS)
+        canvas.paste(thumb, box, self._cover_mask(size, radius))
 
     @staticmethod
     def _progress_bar(
@@ -435,20 +524,21 @@ class LyricsRenderer:
         底部有均匀刻度，整体更接近 Apple Music 正在播放页。返回结束 y。
         """
         height = max(2, round(3 * fs))
-        # 轨道在独立图层上画半透明白，避免 JPEG 转换时 alpha 丢失
-        track = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        # 轨道在独立图层上画半透明白，避免 JPEG 转换时 alpha 丢失；
+        # 图层只按进度条宽度分配，不占整张画布。
+        track = Image.new("RGBA", (width + 1, height + 1), (0, 0, 0, 0))
         td = ImageDraw.Draw(track)
         td.rounded_rectangle(
-            (x, y, x + width, y + height),
+            (0, 0, width, height),
             radius=height // 2,
             fill=(*colors.soft, 70),
         )
-        head = x + int(width * max(0.0, min(progress, 1.0)))
-        if head > x:
+        head = int(width * max(0.0, min(progress, 1.0)))
+        if head > 0:
             td.rounded_rectangle(
-                (x, y, head, y + height), radius=height // 2, fill=(*colors.soft, 235)
+                (0, 0, head, height), radius=height // 2, fill=(*colors.soft, 235)
             )
-        img.alpha_composite(track)
+        img.alpha_composite(track, dest=(x, y))
 
         cursor = y + height
         if duration:
@@ -539,19 +629,45 @@ class LyricsRenderer:
         )
         return end_y + round(14 * fs)
 
-    def _comment_height(
+    @staticmethod
+    def _truncate_with_ellipsis(
+        text: str, font: ImageFont.FreeTypeFont, limit: int
+    ) -> str:
+        """二分查找能放下「前缀 + …」的最长前缀。"""
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if font.getlength(text[:mid] + "…") <= limit:
+                low = mid
+            else:
+                high = mid - 1
+        return text[:low] + "…"
+
+    def _comment_rows(
         self, content: LyricsContent, max_lines: int, width: int, fs: float
-    ) -> int:
-        """估算热评气泡高度，供布局预算使用（与 _draw_comment 同公式）。"""
+    ) -> list[str]:
+        """折行并截断热评；高度估算与正式绘制共用同一份结果，避免重复排版。"""
         theme = self.theme
-        label_font = self._font(round(theme.comment_label_size * fs))
         text_font = self._font(round(theme.comment_size * fs))
-        right_x = width - round(24 * fs)
-        inner_x = round(26 * fs)
-        text_width = right_x - inner_x
+        text_width = width - round(24 * fs) - round(26 * fs)
         rows = self._wrap(content.comment, text_width, text_font)
         if max_lines and len(rows) > max_lines:
             rows = rows[:max_lines]
+            rows[-1] = self._truncate_with_ellipsis(rows[-1], text_font, text_width)
+        return rows
+
+    def _comment_height(
+        self,
+        content: LyricsContent,
+        max_lines: int,
+        width: int,
+        fs: float,
+        rows: list[str] | None = None,
+    ) -> int:
+        """估算热评气泡高度，供布局预算使用（与 _draw_comment 同公式）。"""
+        theme = self.theme
+        if rows is None:
+            rows = self._comment_rows(content, max_lines, width, fs)
         label_h = round(theme.comment_label_size * fs)
         line_h = round((theme.comment_size + 8) * fs)
         text_top = round(16 * fs) + label_h + round(12 * fs)
@@ -572,6 +688,7 @@ class LyricsRenderer:
         max_lines: int,
         font_scale: float | None = None,
         colors: _CardColors | None = None,
+        rows: list[str] | None = None,
     ) -> int:
         """绘制引用气泡样式的热评，返回结束 y。
 
@@ -585,14 +702,8 @@ class LyricsRenderer:
         text_font = self._font(round(theme.comment_size * fs))
         inner_x = x + round(26 * fs)
         right_x = x + width - round(24 * fs)
-        text_width = right_x - inner_x
-        rows = self._wrap(content.comment, text_width, text_font)
-        if max_lines and len(rows) > max_lines:
-            rows = rows[:max_lines]
-            tail = rows[-1]
-            while tail and text_font.getlength(tail + "…") > text_width:
-                tail = tail[:-1]
-            rows[-1] = tail + "…"
+        if rows is None:
+            rows = self._comment_rows(content, max_lines, width, fs)
 
         label_h = round(theme.comment_label_size * fs)
         line_h = round((theme.comment_size + 8) * fs)
@@ -609,13 +720,19 @@ class LyricsRenderer:
             fill=c.bubble, outline=c.bubble_border, width=1,
         )
         # 左侧强调竖条（画在图层上保证半透明合成正确）
-        bar_font_layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
-        ImageDraw.Draw(bar_font_layer).rounded_rectangle(
-            (x, y + round(16 * scale), x + round(5 * scale), y + box_h - round(16 * scale)),
-            radius=round(3 * scale),
-            fill=(*c.accent, 235),
-        )
-        img.alpha_composite(bar_font_layer)
+        bar_x0 = x
+        bar_y0 = y + round(16 * scale)
+        bar_x1 = x + max(1, round(5 * scale))
+        bar_y1 = y + box_h - round(16 * scale)
+        bar_w, bar_h = bar_x1 - bar_x0 + 1, bar_y1 - bar_y0 + 1
+        if bar_w > 0 and bar_h > 0:
+            bar_layer = Image.new("RGBA", (bar_w, bar_h), (0, 0, 0, 0))
+            ImageDraw.Draw(bar_layer).rounded_rectangle(
+                (0, 0, bar_w - 1, bar_h - 1),
+                radius=round(3 * scale),
+                fill=(*c.accent, 235),
+            )
+            img.alpha_composite(bar_layer, dest=(bar_x0, bar_y0))
 
         # 标签行：左侧标题与右侧点赞共用同一中轴线
         mid = y + label_top + label_h / 2
@@ -683,17 +800,18 @@ class LyricsRenderer:
             canvas = self._blur_background(width, height, content.cover, bottom)
         else:
             canvas = self._background(width, height, tint, bottom)
+
+        # 顶部柔光：先在空中放一张低分辨率遮罩，再在 RGB 画布上混入强调色，
+        # 省去整张 RGBA 柔光图层的分配、缩放与 alpha 合成。遮罩形状按尺寸缓存，
+        # 每次只需要放大遮罩并做一次 RGB 混合。
+        glow_mask = self._glow_mask(width, height, scale).resize(
+            (width, height), Image.Resampling.BILINEAR
+        )
+        canvas = Image.composite(
+            Image.new("RGB", (width, height), accent), canvas, glow_mask
+        )
         img = canvas.convert("RGBA")
         draw = ImageDraw.Draw(img)
-
-        # 顶部一层柔和高光，增强沉浸层次
-        glow = Image.new("RGBA", img.size, (0, 0, 0, 0))
-        glow_draw = ImageDraw.Draw(glow)
-        glow_draw.ellipse(
-            (-width // 3, -height // 2, width + width // 3, height // 2),
-            fill=(*accent, 40),
-        )
-        img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(round(90 * scale))))
 
         has_cover = content.cover is not None
         comment_ready = bool(content.comment)
@@ -722,7 +840,16 @@ class LyricsRenderer:
 
             # 热评固定贴在右下角，歌词占 header 与热评之间的空间
             comment_lines = 2
-            comment_h = self._comment_height(content, comment_lines, text_w, font_scale) if comment_ready else 0
+            comment_rows = (
+                self._comment_rows(content, comment_lines, text_w, font_scale)
+                if comment_ready else []
+            )
+            comment_h = (
+                self._comment_height(
+                    content, comment_lines, text_w, font_scale, rows=comment_rows
+                )
+                if comment_ready else 0
+            )
             body_top = header_bottom + round(12 * font_scale)
             body_budget = (
                 height - pad - comment_h - round(20 * font_scale) - body_top
@@ -740,7 +867,7 @@ class LyricsRenderer:
                 self._draw_comment(img, draw, content, x=text_x, y=comment_y,
                                    width=text_w, accent=accent, scale=scale,
                                    max_lines=comment_lines, font_scale=font_scale,
-                                   colors=colors)
+                                   colors=colors, rows=comment_rows)
         else:
             cover_size = min(round(300 * scale), width - pad * 2)
             cover_radius = round(26 * scale)
@@ -775,7 +902,22 @@ class LyricsRenderer:
             )
 
             comment_lines = 3
-            comment_block = self._comment_height(content, comment_lines, width - pad * 2, font_scale) if comment_ready else 0
+            comment_rows = (
+                self._comment_rows(
+                    content, comment_lines, width - pad * 2, font_scale
+                )
+                if comment_ready else []
+            )
+            comment_block = (
+                self._comment_height(
+                    content,
+                    comment_lines,
+                    width - pad * 2,
+                    font_scale,
+                    rows=comment_rows,
+                )
+                if comment_ready else 0
+            )
             body_top = content_top + round(8 * scale)
             body_budget = height - pad - comment_block - round(16 * scale) - body_top
             body_end = self._draw_body(
@@ -790,7 +932,7 @@ class LyricsRenderer:
                     self._draw_comment(img, draw, content, x=pad, y=comment_y,
                                        width=width - pad * 2, accent=accent, scale=scale,
                                        font_scale=font_scale, colors=colors,
-                                       max_lines=comment_lines)
+                                       max_lines=comment_lines, rows=comment_rows)
 
         buffer = io.BytesIO()
         img.convert("RGB").save(buffer, format="JPEG", quality=_JPEG_QUALITY, optimize=True)

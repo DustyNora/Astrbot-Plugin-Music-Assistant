@@ -222,7 +222,10 @@ def dominant_color(image) -> tuple[int, int, int]:
 
     from PIL import Image
 
-    small = image.convert("RGB").resize((48, 48), Image.Resampling.BOX)
+    if image.mode == "RGB":
+        small = image.resize((48, 48), Image.Resampling.BOX)
+    else:
+        small = image.convert("RGB").resize((48, 48), Image.Resampling.BOX)
     try:
         quantized = small.quantize(colors=8, method=Image.Quantize.MEDIANCUT)
     except (ValueError, OSError):

@@ -18,7 +18,7 @@ from urllib.parse import quote, urlencode, urljoin, urlparse, urlsplit
 import aiohttp
 from astrbot.api import logger
 
-from ..fallback_plan import build_fallback_plan, parse_strategy
+from ..fallback_plan import build_fallback_plan, canonical_builtin_id, parse_strategy
 from ..lx_channels import (
     RESOLVERS,
     ChannelContext,
@@ -376,8 +376,8 @@ class LxMusic(BaseMusicPlayer):
         strategy = self._fallback_strategy()
         scripts = self._ordered_scripts(script_order, platform_sources)
         origin = str((song.source_params or {}).get("platform") or "")
-        current_script = (
-            str(getattr(self.platform_cfg, "builtin_source", "") or "").strip().lower()
+        current_script = canonical_builtin_id(
+            getattr(self.platform_cfg, "builtin_source", "") or ""
         )
         self._active_platform_order = platform_order
 
@@ -1667,10 +1667,8 @@ class LxMusic(BaseMusicPlayer):
             script_id: 指定要加载的内置脚本 ID；缺省用当前配置的脚本。
                 跨脚本回退时传入其他脚本 ID 临时切换。
         """
-        selected = (
-            str(script_id or getattr(self.platform_cfg, "builtin_source", "") or "")
-            .strip()
-            .lower()
+        selected = canonical_builtin_id(
+            script_id or getattr(self.platform_cfg, "builtin_source", "") or ""
         )
         if selected in ("", "none", "manual"):
             return None
@@ -1834,7 +1832,9 @@ class LxMusic(BaseMusicPlayer):
             "version": str((current or {}).get("version") or ""),
             "channel_health": self._channel_health.snapshot(),
             "subscription": subscribed,
-            "builtin": str(getattr(self.platform_cfg, "builtin_source", "") or ""),
+            "builtin": canonical_builtin_id(
+                getattr(self.platform_cfg, "builtin_source", "") or ""
+            ),
             "builtin_options": self.builtin_options(),
             "pending": subscribed and self._subscription is None,
             "items": self.local_sources(),
@@ -1848,7 +1848,9 @@ class LxMusic(BaseMusicPlayer):
         except Exception as exc:
             logger.warning(f"LX built-in manifest could not be loaded: {exc}")
             return []
-        selected = (getattr(self.platform_cfg, "builtin_source", "") or "").strip().lower()
+        selected = canonical_builtin_id(
+            getattr(self.platform_cfg, "builtin_source", "") or ""
+        )
         options: list[dict[str, Any]] = []
         for item in profiles:
             if not isinstance(item, dict):
@@ -1876,7 +1878,7 @@ class LxMusic(BaseMusicPlayer):
             source_id: The ``id`` of a bundled source, or empty to use the
                 configured default. Unknown IDs raise ``ValueError``.
         """
-        source_id = (source_id or "").strip()
+        source_id = canonical_builtin_id(source_id)
         valid = {item["id"] for item in self.builtin_options()}
         if source_id and source_id not in valid:
             raise ValueError(f"未知的内置音源：{source_id}")
@@ -2181,8 +2183,15 @@ class LxMusic(BaseMusicPlayer):
             )
 
             platforms = parse_platform_order(raw_platform)
-            scripts = parse_script_order(raw_script)
-            sources = parse_platform_sources(raw_sources)
+            scripts = []
+            for item in parse_script_order(raw_script):
+                canonical = canonical_builtin_id(item)
+                if canonical and canonical not in scripts:
+                    scripts.append(canonical)
+            sources = {
+                platform: canonical_builtin_id(script)
+                for platform, script in parse_platform_sources(raw_sources).items()
+            }
         except Exception as exc:  # pragma: no cover - 防御性
             logger.debug(f"LX 回退配置解析失败，用默认值：{exc}")
             from ..fallback_plan import DEFAULT_PLATFORM_ORDER
@@ -2220,15 +2229,22 @@ class LxMusic(BaseMusicPlayer):
         再试一轮。``script_order`` 写成 ``all`` 时展开为全部已启用内置脚本
         （按内置清单顺序）。
         """
-        current = (
-            str(getattr(self.platform_cfg, "builtin_source", "") or "").strip().lower()
+        current = canonical_builtin_id(
+            getattr(self.platform_cfg, "builtin_source", "") or ""
         )
         result: list[str] = [""]
-        expanded = script_order
-        if any(str(item).strip().lower() == "all" for item in script_order):
-            expanded = [str(item.get("id") or "") for item in self.builtin_options()]
+        normalized_order = [canonical_builtin_id(item) for item in script_order]
+        expanded = normalized_order
+        if any(item == "all" for item in expanded):
+            expanded = [
+                canonical_builtin_id(str(item.get("id") or ""))
+                for item in self.builtin_options()
+            ]
         # 自定义顺序优先，其后补上各平台指定但没写进顺序的脚本
-        tail = list(expanded) + list((platform_sources or {}).values())
+        tail = list(expanded) + [
+            canonical_builtin_id(value)
+            for value in (platform_sources or {}).values()
+        ]
         for script in tail:
             script = str(script).strip().lower()
             if script in ("", "none", "manual", "auto"):

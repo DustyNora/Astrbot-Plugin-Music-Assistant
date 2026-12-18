@@ -27,6 +27,24 @@ from typing import Iterable
 DEFAULT_PLATFORM_ORDER: tuple[str, ...] = ("wy", "tx", "kg", "kw", "qs", "mg")
 KNOWN_PLATFORMS: frozenset[str] = frozenset(DEFAULT_PLATFORM_ORDER)
 
+# 统一聚合音源的 ID：原先分散的多条聚合通道已合并为它，旧 ID 仅作兼容别名。
+AGGREGATE_SOURCE_ID = "aggregate"
+LEGACY_BUILTIN_ALIASES: dict[str, str] = {
+    "qdy": AGGREGATE_SOURCE_ID,
+    "xinghai": AGGREGATE_SOURCE_ID,
+    "feichangdao": AGGREGATE_SOURCE_ID,
+    "xinglan": AGGREGATE_SOURCE_ID,
+    "jiexiang": AGGREGATE_SOURCE_ID,
+    "qingliang": AGGREGATE_SOURCE_ID,
+    "huibq": AGGREGATE_SOURCE_ID,
+}
+
+
+def canonical_builtin_id(value: str | None) -> str:
+    """把内置音源 ID（含旧版聚合音源别名）归一成当前规范 ID。"""
+    raw = str(value or "").strip().lower()
+    return LEGACY_BUILTIN_ALIASES.get(raw, raw)
+
 STRATEGY_QUALITY_FIRST = "quality_first"
 """同脚本先降级：当前脚本的音质全部试完，再跨平台、跨脚本。"""
 STRATEGY_SCRIPT_FIRST = "script_first"

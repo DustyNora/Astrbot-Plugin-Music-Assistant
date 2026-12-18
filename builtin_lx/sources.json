@@ -128,130 +128,29 @@
     }
   },
   {
-    "id": "qdy",
-    "name": "全豆要聚合音源 v9.3",
+    "id": "aggregate",
+    "name": "聚合音源",
     "channels": [
       "gd",
       "sayqz",
       "suyin",
       "haitang_php",
       "nianxin",
-      "kuwo_mobi"
-    ],
-    "platforms": [
-      "wy",
-      "tx",
-      "kg",
-      "kw",
-      "mg"
-    ],
-    "desc": "GD 主接口 + 溯音 + 长青/念心模板 + 酷我官方"
-  },
-  {
-    "id": "xinghai",
-    "name": "星海音乐源 v3.2.22",
-    "channels": [
+      "kuwo_mobi",
       "zddyr",
-      "gd",
       "chksz",
-      "sayqz"
-    ],
-    "platforms": [
-      "wy",
-      "tx",
-      "kg",
-      "kw",
-      "mg"
-    ],
-    "desc": "星海自建 API（服务器令牌）+ GD + ChKsZ"
-  },
-  {
-    "id": "feichangdao",
-    "name": "非常刀聚合音源 v5",
-    "channels": [
-      "chksz",
-      "gd",
-      "suyin",
-      "haitang_php",
-      "nianxin",
-      "kuwo_mobi"
-    ],
-    "platforms": [
-      "wy",
-      "tx",
-      "kg",
-      "kw",
-      "mg"
-    ],
-    "desc": "ChKsZ + 星海(GD) + 溯音 + 长青/念心模板"
-  },
-  {
-    "id": "xinglan",
-    "name": "星澜聚合音源 v4.0.2",
-    "channels": [
       "vkeys",
       "haitang_resolve",
-      "suyin",
-      "gd",
-      "kuwo_mobi"
-    ],
-    "platforms": [
-      "wy",
-      "tx",
-      "kg",
-      "kw",
-      "mg"
-    ],
-    "desc": "落月(QQ 主线路) + 云记海棠 + 溯音 + GD"
-  },
-  {
-    "id": "jiexiang",
-    "name": "杰翔聚合音源 v2.3.0",
-    "channels": [
       "toside",
-      "haitang_resolve",
-      "chksz",
-      "gd",
-      "sayqz",
-      "tang"
-    ],
-    "platforms": [
-      "wy",
-      "tx",
-      "kg",
-      "kw",
-      "mg"
-    ],
-    "desc": "toside 网关 + 海棠 + ChKsZ + GD"
-  },
-  {
-    "id": "qingliang",
-    "name": "轻量音源 v2.1.0",
-    "channels": [
-      "gd",
+      "tang",
       "wwwweb",
       "xunhuisi",
       "lzm",
       "yutang",
       "kangqi",
       "qjqq",
-      "kuwo_mobi",
-      "netease_free"
-    ],
-    "platforms": [
-      "wy",
-      "tx",
-      "kg",
-      "kw"
-    ],
-    "desc": "四平台多线并行：GD + wwwweb + QQ/网易微接口 + 酷我官方"
-  },
-  {
-    "id": "huibq",
-    "name": "Huibq 音源 v1.2.0",
-    "channels": [
-      "huibq",
-      "gd"
+      "netease_free",
+      "huibq"
     ],
     "platforms": [
       "wy",
@@ -260,6 +159,6 @@
       "kw",
       "mg"
     ],
-    "desc": "Huibq onrender 网关（128k/320k）+ GD 补无损"
+    "desc": "整合 GD、星海、海棠/长青、溯音、ChKsZ、落月等公共解析通道，按健康度自动回退，无需登录"
   }
 ]

@@ -17,6 +17,7 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_temp_path,
 )
 
+from .fallback_plan import canonical_builtin_id
 from .utils import LX_PLATFORM_LABELS
 
 # 「关键词=平台」里允许写中文名或平台代码
@@ -337,6 +338,7 @@ class PluginConfig(ConfigNode):
 
         changed = self._migrate_song_prefixes()
         changed = self._normalize_platforms() or changed
+        changed = self._migrate_lx_source_ids() or changed
         if changed:
             self.save_config()
 
@@ -376,6 +378,54 @@ class PluginConfig(ConfigNode):
                     item[field] = definition["default"]
             defaults.append(item)
         return defaults
+
+    def _migrate_lx_source_ids(self) -> bool:
+        """把旧版分散的聚合音源 ID 迁移成统一的「聚合音源」。"""
+        lx_data = getattr(self.lx_settings, "_data", None)
+        if not isinstance(lx_data, MutableMapping):
+            return False
+        changed = False
+
+        raw_builtin = lx_data.get("builtin_source")
+        if isinstance(raw_builtin, str):
+            migrated = canonical_builtin_id(raw_builtin)
+            if migrated != raw_builtin:
+                lx_data["builtin_source"] = migrated
+                changed = True
+
+        raw_script = lx_data.get("script_order")
+        if isinstance(raw_script, str) and raw_script.strip():
+            tokens = [
+                part.strip()
+                for part in raw_script.replace("，", ",").split(",")
+                if part.strip()
+            ]
+            mapped = [canonical_builtin_id(part) for part in tokens]
+            deduped = list(dict.fromkeys(mapped))
+            if deduped != tokens:
+                lx_data["script_order"] = ",".join(deduped)
+                changed = True
+
+        raw_sources = lx_data.get("platform_sources")
+        if isinstance(raw_sources, str) and raw_sources.strip():
+            entries: list[str] = []
+            entries_changed = False
+            for raw in raw_sources.replace("，", ",").split(","):
+                token = raw.strip()
+                if not token:
+                    continue
+                if "=" not in token:
+                    entries.append(token)
+                    continue
+                platform, _, script = token.partition("=")
+                entry = f"{platform.strip()}={canonical_builtin_id(script)}"
+                entries.append(entry)
+                if entry != token:
+                    entries_changed = True
+            if entries_changed:
+                lx_data["platform_sources"] = ",".join(entries)
+                changed = True
+        return changed
 
     def _migrate_song_prefixes(self) -> bool:
         """把旧版 template_list 里的点歌命令迁移成一行一个的文本。"""

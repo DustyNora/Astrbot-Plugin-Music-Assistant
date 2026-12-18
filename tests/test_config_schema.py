@@ -105,3 +105,22 @@ def test_lyrics_card_show_lyrics_schema_default() -> None:
     show = SCHEMA["send_config"]["items"]["lyrics_card_show_lyrics"]
     assert show["type"] == "bool"
     assert show["default"] is True
+
+
+def test_lx_builtin_schema_has_unified_aggregate() -> None:
+    item = SCHEMA["lx_settings"]["items"]["builtin_source"]
+    assert item["options"] == ["qixuan_45d10645f1", "hyw_1_3_1", "aggregate", "none"]
+    assert item["labels"][2] == "聚合音源"
+    assert item["default"] == "qixuan_45d10645f1"
+
+
+def test_legacy_lx_source_ids_are_migrated() -> None:
+    lx = _defaults(SCHEMA["lx_settings"])
+    lx["builtin_source"] = "qingliang"
+    lx["script_order"] = "qingliang,xinghai,hyw_1_3_1"
+    lx["platform_sources"] = "wy=qingliang,tx=hyw_1_3_1"
+    cfg = _config(lx_settings=lx)
+
+    assert cfg.lx_settings.builtin_source == "aggregate"
+    assert cfg.lx_settings.script_order == "aggregate,hyw_1_3_1"
+    assert cfg.lx_settings.platform_sources == "wy=aggregate,tx=hyw_1_3_1"

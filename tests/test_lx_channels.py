@@ -215,16 +215,57 @@ def _lx_config(tmp_path: Path, builtin: str) -> SimpleNamespace:
     )
 
 
+MERGED_CHANNELS = [
+    "gd",
+    "sayqz",
+    "suyin",
+    "haitang_php",
+    "nianxin",
+    "kuwo_mobi",
+    "zddyr",
+    "chksz",
+    "vkeys",
+    "haitang_resolve",
+    "toside",
+    "tang",
+    "wwwweb",
+    "xunhuisi",
+    "lzm",
+    "yutang",
+    "kangqi",
+    "qjqq",
+    "netease_free",
+    "huibq",
+]
+
+
 def test_builtin_channel_profile_loads(tmp_path: Path):
-    """通道型内置音源不需要脚本文件，直接声明解析通道。"""
-    player = LxMusic(_lx_config(tmp_path, "qdy"))
+    """整合后的聚合音源合并全部公共解析通道并去重。"""
+    player = LxMusic(_lx_config(tmp_path, "aggregate"))
     source = player._load_builtin()
 
     assert source["origin"] == "builtin"
-    assert source["channels"] == ["gd", "sayqz", "suyin", "haitang_php", "nianxin", "kuwo_mobi"]
+    assert source["name"] == "聚合音源"
+    assert source["channels"] == MERGED_CHANNELS
+    assert len(source["channels"]) == len(set(source["channels"])) == 20
     assert source["api_base"] == ""
     assert list(source["qualities"]["wy"]) == ["flac24bit", "flac", "320k", "128k"]
     assert list(source["qualities"]["kw"]) == ["flac24bit", "flac", "320k", "128k"]
+    assert list(source["qualities"]["mg"]) == ["flac24bit", "flac", "320k", "128k"]
+
+
+@pytest.mark.parametrize(
+    "legacy",
+    ["qdy", "xinghai", "feichangdao", "xinglan", "jiexiang", "qingliang", "huibq"],
+)
+def test_legacy_aggregate_ids_alias_to_unified_source(tmp_path: Path, legacy: str):
+    """旧版分散聚合音源 ID 仍可解析，并统一指向「聚合音源」。"""
+    player = LxMusic(_lx_config(tmp_path, legacy))
+    source = player._load_builtin()
+
+    assert source is not None
+    assert source["name"] == "聚合音源"
+    assert source["channels"] == MERGED_CHANNELS
 
 
 def test_builtin_legacy_profile_keeps_toside(tmp_path: Path):
@@ -650,25 +691,32 @@ def test_builtin_options_lists_all_profiles(tmp_path: Path):
     options = player.builtin_options()
 
     ids = {item["id"] for item in options}
-    assert "qdy" in ids
-    assert "xinghai" in ids
-    assert "hyw_1_3_1" in ids
-    assert "huibi" not in ids  # 失效音源已移除
-    assert "molan" not in ids
+    assert ids == {"qixuan_45d10645f1", "hyw_1_3_1", "aggregate"}
+    assert "qdy" not in ids and "xinghai" not in ids
     active = [item for item in options if item["active"]]
-    assert [item["id"] for item in active] == ["qdy"]
+    assert [item["id"] for item in active] == ["aggregate"]  # 旧 ID 映射到统一音源
     assert all(item.get("name") for item in options)
+    names = {item["id"]: item["name"] for item in options}
+    assert names["aggregate"] == "聚合音源"
 
 
 def test_activate_builtin_switches_and_resets(tmp_path: Path):
-    player = LxMusic(_lx_config(tmp_path, "qdy"))
+    player = LxMusic(_lx_config(tmp_path, "qixuan_45d10645f1"))
     player._subscription = {"name": "缓存", "channels": ["gd"]}
     player._subscription_checked_at = time.time()
 
-    player.activate_builtin("xinghai")
+    player.activate_builtin("hyw_1_3_1")
 
-    assert player.platform_cfg.builtin_source == "xinghai"
+    assert player.platform_cfg.builtin_source == "hyw_1_3_1"
     assert player._subscription is None
+
+
+def test_activate_builtin_accepts_legacy_alias(tmp_path: Path):
+    player = LxMusic(_lx_config(tmp_path, "qixuan_45d10645f1"))
+
+    player.activate_builtin("qingliang")
+
+    assert player.platform_cfg.builtin_source == "aggregate"
 
 
 def test_activate_builtin_rejects_unknown(tmp_path: Path):
@@ -814,14 +862,28 @@ def test_fallback_settings_reads_custom_orders(tmp_path: Path):
     cfg = _lx_config(tmp_path, "qdy")
     cfg.lx_settings = SimpleNamespace(
         platform_order="tx,wy,kg",
-        script_order="qingliang,xinghai",
-        platform_sources="wy=qingliang,tx=xinghai",
+        script_order="hyw_1_3_1,aggregate",
+        platform_sources="wy=aggregate,tx=hyw_1_3_1",
     )
     player = LxMusic(cfg)
     platforms, scripts, sources = player._fallback_settings()
     assert platforms[:3] == ["tx", "wy", "kg"]
-    assert scripts == ["qingliang", "xinghai"]
-    assert sources == {"wy": "qingliang", "tx": "xinghai"}
+    assert scripts == ["hyw_1_3_1", "aggregate"]
+    assert sources == {"wy": "aggregate", "tx": "hyw_1_3_1"}
+
+
+def test_fallback_settings_collapses_legacy_aggregate_ids(tmp_path: Path):
+    """旧聚合音源 ID 在跨脚本顺序与平台指定里统一折叠为 aggregate。"""
+    cfg = _lx_config(tmp_path, "aggregate")
+    cfg.lx_settings = SimpleNamespace(
+        platform_order="",
+        script_order="qingliang,xinghai,hyw_1_3_1,qdy",
+        platform_sources="wy=qingliang,tx=xinghai",
+    )
+    player = LxMusic(cfg)
+    _, scripts, sources = player._fallback_settings()
+    assert scripts == ["aggregate", "hyw_1_3_1"]
+    assert sources == {"wy": "aggregate", "tx": "aggregate"}
 
 
 def test_fallback_settings_defaults_without_config(tmp_path: Path):
@@ -836,34 +898,49 @@ def test_fallback_settings_defaults_without_config(tmp_path: Path):
 
 def test_ordered_scripts_puts_current_first_and_dedupes(tmp_path: Path):
     """当前音源永远第一轮，跨脚本序列跳过当前脚本并去重。"""
-    cfg = _lx_config(tmp_path, "qdy")
+    cfg = _lx_config(tmp_path, "aggregate")
     player = LxMusic(cfg)
     scripts = player._ordered_scripts(
-        ["qdy", "qingliang", "xinghai", "qingliang"], {"wy": "xinghai", "tx": "hyw_1_3_1"}
+        ["aggregate", "qixuan_45d10645f1", "hyw_1_3_1", "qixuan_45d10645f1"],
+        {"wy": "hyw_1_3_1", "tx": "qixuan_45d10645f1"},
     )
     assert scripts[0] == ""  # 当前音源轮
-    assert "qdy" not in scripts  # 当前脚本不重复切
-    assert scripts.count("qingliang") == 1
-    assert "xinghai" in scripts and "hyw_1_3_1" in scripts  # 平台指定的脚本也加入
+    assert "aggregate" not in scripts  # 当前脚本不重复切
+    assert scripts.count("qixuan_45d10645f1") == 1
+    assert "xinghai" not in scripts
+    assert "hyw_1_3_1" in scripts and "qixuan_45d10645f1" in scripts  # 平台指定的脚本也加入
+
+
+def test_ordered_scripts_collapses_legacy_aggregate_ids(tmp_path: Path):
+    """旧版聚合音源 ID 在跨脚本序列里折叠成一个，不重复切换。"""
+    cfg = _lx_config(tmp_path, "aggregate")
+    player = LxMusic(cfg)
+    scripts = player._ordered_scripts(
+        ["qdy", "qingliang", "xinghai", "hyw_1_3_1"], {"wy": "qdy"}
+    )
+    assert scripts == ["", "hyw_1_3_1"]
 
 
 @pytest.mark.asyncio
 async def test_script_context_restores_subscription(tmp_path: Path):
     """跨脚本上下文临时换 profile，退出后恢复，不影响后续请求。"""
-    cfg = _lx_config(tmp_path, "qdy")
+    cfg = _lx_config(tmp_path, "aggregate")
     player = LxMusic(cfg)
     player._subscription = {"name": "current", "api_base": "https://current"}
+    async with player._script_context("hyw_1_3_1"):
+        assert player._subscription["name"] == "HYWmusic 公益版 v1.3.1"
+    assert player._subscription["name"] == "current"
     async with player._script_context("xinghai"):
-        assert player._subscription["name"] == "星海音乐源 v3.2.22"
+        assert player._subscription["name"] == "聚合音源"
     assert player._subscription["name"] == "current"
 
 
 @pytest.mark.asyncio
 async def test_fetch_extra_cross_script_retries_until_success(tmp_path: Path, monkeypatch):
     """当前音源解析失败后，跨脚本轮继续解析，成功即返回。"""
-    cfg = _lx_config(tmp_path, "qdy")
+    cfg = _lx_config(tmp_path, "aggregate")
     cfg.lx_settings = SimpleNamespace(
-        platform_order="wy", script_order="qingliang", platform_sources=""
+        platform_order="wy", script_order="hyw_1_3_1", platform_sources=""
     )
     player = LxMusic(cfg)
     song = Song(

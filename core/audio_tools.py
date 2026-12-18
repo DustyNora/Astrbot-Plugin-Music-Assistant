@@ -295,6 +295,8 @@ async def probe_duration(path: str | Path, ffmpeg: str | None = None) -> float |
             _, output = await _run([binary, "-hide_banner", "-i", str(target)])
             duration = _parse_ffmpeg_duration(output)
 
+    if len(_DURATION_CACHE) >= 512:
+        _DURATION_CACHE.pop(next(iter(_DURATION_CACHE)))
     _DURATION_CACHE[cache_key] = duration
     return duration
 

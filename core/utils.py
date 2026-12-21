@@ -249,6 +249,30 @@ def dominant_color(image) -> tuple[int, int, int]:
     return red, green, blue
 
 
+def fast_resize(image, size: tuple[int, int]):
+    """按目标尺寸选择开销更低的缩放路径。
+
+    整数倍缩小先用 ``reduce``（C 端块平均，600→300 比 Lanczos 快一个量级），
+    剩下不足整数倍的比例再用滤波补齐；非整数倍缩小用 HAMMING，放大用
+    BILINEAR。输出尺寸不足目标时直接放大，不做额外裁剪。
+    """
+    if image.size == size:
+        return image
+
+    from PIL import Image
+
+    target_w, target_h = size
+    factor = min(image.width // target_w, image.height // target_h)
+    if factor >= 2:
+        reduced = image.reduce(factor)
+        if reduced.size == size:
+            return reduced
+        return reduced.resize(size, Image.Resampling.BILINEAR)
+    downscale = target_w <= image.width and target_h <= image.height
+    resample = Image.Resampling.HAMMING if downscale else Image.Resampling.BILINEAR
+    return image.resize(size, resample)
+
+
 def tint_from(
     red: int, green: int, blue: int, sat_cap: float, value: float = 0.97
 ) -> tuple[int, int, int]:

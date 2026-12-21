@@ -15,6 +15,7 @@ from .utils import (
     QUALITY_CHIP_LABELS,
     dominant_color,
     draw_quality_chip,
+    fast_resize,
     quality_chip_size,
     song_platform_label,
     tint_from,
@@ -118,17 +119,23 @@ class CardRenderer:
             return ""
         rows: list[str] = []
         rest = text
+        trimmed = False
         while rest and len(rows) < lines:
             if font.getlength(rest) <= limit:
                 rows.append(rest)
                 rest = ""
                 break
+            if len(rows) == lines - 1:
+                # 最后一行仍放不下时，直接把省略号纳入二分查找，
+                # 省去先找满宽前缀再回退截断的第二轮测量。
+                rows.append(self._trim_with_ellipsis(rest, font, limit))
+                rest = ""
+                trimmed = True
+                break
             cut = self._fit_prefix(rest, font, limit)
             rows.append(rest[:cut])
             rest = rest[cut:]
-        if rest and rows:
-            rows[-1] = self._trim_with_ellipsis(rows[-1], font, limit)
-        elif len(rows) > 1 and font.getlength(rows[-1]) < limit * 0.55:
+        if not trimmed and len(rows) > 1 and font.getlength(rows[-1]) < limit * 0.55:
             # 末行只剩一两个字时从上一行借点字，避免出现孤零零的「)」
             tail = rows[-1]
             while (
@@ -217,10 +224,9 @@ class CardRenderer:
                     "#e5e5e5",
                 )
             elif thumb.size != (theme.card_width, theme.thumb_height):
-                # 封面要缩到 220 宽显示，HAMMING 下采样既清晰又比 BICUBIC 快近一半
-                thumb = thumb.resize(
-                    (theme.card_width, theme.thumb_height),
-                    Image.Resampling.HAMMING,
+                # 封面缩到 220 宽：整数倍先 reduce 再补齐，非整数倍才走滤波缩放
+                thumb = fast_resize(
+                    thumb, (theme.card_width, theme.thumb_height)
                 )
             card.paste(thumb, (0, 0))
 
@@ -375,7 +381,7 @@ class CardRenderer:
                     top[channel] + (bottom[channel] - top[channel]) * ratio
                 )
         return Image.frombytes("RGB", (1, height), bytes(strip)).resize(
-            (width, height), Image.Resampling.BILINEAR
+            (width, height), Image.Resampling.NEAREST
         )
 
     def _render_list_sync(

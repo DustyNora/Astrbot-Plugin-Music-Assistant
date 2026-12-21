@@ -136,8 +136,8 @@ def test_fit_title_measurements_stay_logarithmic() -> None:
     assert len(rows) == 2
     assert all(len(row) <= 12 for row in rows)
     assert rows[-1].endswith("…")
-    # 旧实现逐字回退会调用 80+ 次；二分查找应在 30 次以内
-    assert font.calls < 30
+    # 旧实现逐字回退会调用 80+ 次；二分查找 + 末行合并省略号应在 20 次以内
+    assert font.calls < 20
 
 
 def test_ellipsis_truncates_to_width() -> None:
@@ -227,9 +227,106 @@ def test_lyrics_render_reuses_glow_and_cover_masks() -> None:
     content = _sample_content(Image.new("RGB", (320, 320), (60, 120, 180)))
     renderer.render(content)
     cover_mask = next(iter(renderer._cover_masks.values()))
+    glow_mask = next(iter(renderer._glow_masks.values()))
+    assert glow_mask.size == (900, 1200)
     renderer.render(content)
     assert len(renderer._glow_masks) == 1
     assert next(iter(renderer._cover_masks.values())) is cover_mask
+    # 缓存的柔光遮罩是放大后的整幅 L 图，最多保留两张（竖图 + 横图）
+    renderer.render(content, ratio="landscape")
+    renderer.render(content, ratio="square")
+    assert len(renderer._glow_masks) <= 2
+
+
+def test_lyrics_render_uses_grayscale_blur_layers(monkeypatch) -> None:
+    """柔光与投影都在单通道 L 图层上模糊，避免 RGBA 缩放的预乘转换。"""
+    modes: list[str] = []
+    original_filter = Image.Image.filter
+
+    def spy_filter(image_self, filter_obj, *args, **kwargs):
+        if filter_obj.__class__.__name__ == "GaussianBlur":
+            modes.append(image_self.mode)
+        return original_filter(image_self, filter_obj, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "filter", spy_filter)
+    data = _lyrics_renderer().render(
+        _sample_content(Image.new("RGB", (320, 320), (60, 120, 180)))
+    )
+    assert data[:2] == b"\xff\xd8"
+    assert modes and set(modes) == {"L"}
+
+
+def test_lyrics_render_nearest_gradient_and_plain_jpeg(monkeypatch) -> None:
+    """竖向渐变用 NEAREST 复制行；JPEG 编码不启用耗时数倍的 optimize。"""
+    resamples: list[object] = []
+    save_kwargs: dict = {}
+    original_resize = Image.Image.resize
+    original_save = Image.Image.save
+
+    def spy_resize(image_self, size, *args, **kwargs):
+        resample = args[0] if args else kwargs.get("resample")
+        if image_self.width == 1:
+            resamples.append(resample)
+        return original_resize(image_self, size, *args, **kwargs)
+
+    def spy_save(image_self, fp, *args, **kwargs):
+        if kwargs.get("format") == "JPEG":
+            save_kwargs.update(kwargs)
+        return original_save(image_self, fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "resize", spy_resize)
+    monkeypatch.setattr(Image.Image, "save", spy_save)
+    _lyrics_renderer().render(
+        _sample_content(Image.new("RGB", (320, 320), (60, 120, 180)))
+    )
+    assert resamples == [Image.Resampling.NEAREST]
+    assert not save_kwargs.get("optimize")
+
+
+def test_card_render_uses_integer_reduce_for_covers(monkeypatch) -> None:
+    """列表封面 600→220 先整数倍 reduce 到 300，再补齐到 220。"""
+    factors: list[int] = []
+    original_reduce = Image.Image.reduce
+
+    def spy_reduce(image_self, factor):
+        factors.append(factor)
+        return original_reduce(image_self, factor)
+
+    monkeypatch.setattr(Image.Image, "reduce", spy_reduce)
+    renderer = CardRenderer(_CardConfig())  # type: ignore[arg-type]
+    covers = [Image.new("RGB", (600, 600), (30 * i, 90, 160)) for i in range(10)]
+    media = [
+        {
+            "cover": f"u{i}",
+            "title": "测试之歌",
+            "author": "示例歌手",
+            "duration": "3:45",
+            "play": 0,
+            "quality": "lossless",
+        }
+        for i in range(10)
+    ]
+    data = renderer._render_list_sync(
+        media, {f"u{i}": covers[i] for i in range(10)}, 80
+    )
+    assert data[:2] == b"\xff\xd8"
+    assert len(factors) >= len(covers)
+    assert set(factors) == {2}
+
+
+def test_fast_resize_returns_reduced_image_for_exact_ratio(monkeypatch) -> None:
+    calls: list[int] = []
+    original_reduce = Image.Image.reduce
+
+    def spy_reduce(image_self, factor):
+        calls.append(factor)
+        return original_reduce(image_self, factor)
+
+    monkeypatch.setattr(Image.Image, "reduce", spy_reduce)
+    source = Image.new("RGB", (600, 600), (20, 40, 60))
+    out = utils_module.fast_resize(source, (300, 300))
+    assert out.size == (300, 300)
+    assert calls == [2]
 
 
 def test_card_renderer_reuses_loaded_font(monkeypatch) -> None:

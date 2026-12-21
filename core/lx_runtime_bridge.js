@@ -149,40 +149,57 @@ function receiveRpcResponse(message) {
   }
 }
 
-function makeInputReader() {
-  let resolveInitial;
-  let rejectInitial;
-  let sawInitial = false;
-  const initial = new Promise((resolve, reject) => {
-    resolveInitial = resolve;
-    rejectInitial = reject;
-  });
-  const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-  lines.on("line", (line) => {
-    if (Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES) {
-      if (!sawInitial) {
-        sawInitial = true;
-        rejectInitial(new Error("initial request too large"));
-      } else {
-        logToStderr("ignored oversized bridge response");
-      }
-      return;
+function parseInit(initJson) {
+  try {
+    const value = JSON.parse(initJson || "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+const RESULT_URL_KEYS = ["url", "musicUrl", "playUrl", "play_url", "hlsPlaylistUrl", "m3u8", "src", "data"];
+
+function extractUrl(value, depth = 0) {
+  if (depth > 5 || value == null) return null;
+  if (typeof value === "string") return /^https?:\/\//i.test(value.trim()) ? value.trim() : null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = extractUrl(item, depth + 1);
+      if (found) return found;
     }
-    if (!sawInitial) {
-      sawInitial = true;
-      resolveInitial(line);
-      return;
+    return null;
+  }
+  if (typeof value === "object") {
+    for (const key of RESULT_URL_KEYS) {
+      const found = extractUrl(value[key], depth + 1);
+      if (found) return found;
     }
-    try {
-      receiveRpcResponse(JSON.parse(line));
-    } catch (error) {
-      logToStderr("invalid bridge response: " + (error && error.message));
+  }
+  return null;
+}
+
+function extractHeaders(value, depth = 0) {
+  if (depth > 4 || value == null || typeof value !== "object") return null;
+  if (Array.isArray(value)) return null;
+  for (const key of ["headers", "header", "extraHeaders"]) {
+    const candidate = value[key];
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      return candidate;
     }
-  });
-  lines.on("close", () => {
-    if (!sawInitial) rejectInitial(new Error("missing initial request"));
-  });
-  return initial;
+  }
+  for (const key of RESULT_URL_KEYS) {
+    if (key === "url" || key === "src") continue;
+    const found = extractHeaders(value[key], depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+function extractErrorDetail(value) {
+  if (!value || typeof value !== "object") return "";
+  const message = value.error || value.message || value.msg || "";
+  return typeof message === "string" ? message.slice(0, 500) : "";
 }
 
 const BOOTSTRAP = `(() => {
@@ -677,17 +694,24 @@ function isRateLimitText(text) {
 }
 
 async function main() {
-  const initialLine = await makeInputReader();
-  const request = JSON.parse(initialLine);
-  if (!request || typeof request.script !== "string") throw new Error("missing LX script");
-
-  const rawScript = request.script.replace(/^\uFEFF/, "");
-  let context;
-  let initJson = "{}";
+  const state = {
+    context: null,
+    handler: null,
+    initJson: "{}",
+    requestCount: 0,
+  };
   const handlers = new Map();
-  const hostRequest = (url, optionsJson, callback) => {
-    requestCount += 1;
-    if (requestCount > MAX_REQUESTS) {
+  const callQueue = [];
+  let callRunning = false;
+
+  function clearCallState() {
+    for (const id of Array.from(timers.keys())) clearTimer(id);
+    pending.clear();
+  }
+
+  function hostRequest(url, optionsJson, callback) {
+    state.requestCount += 1;
+    if (state.requestCount > MAX_REQUESTS) {
       callback("LX request limit exceeded", "{}");
       return 0;
     }
@@ -704,142 +728,194 @@ async function main() {
         }
       });
     return id;
-  };
-  const hostRegister = (name, handler) => {
+  }
+
+  function hostRegister(name, handler) {
     if (typeof handler === "function") handlers.set(String(name), handler);
-  };
-  const hostCancel = (id) => {
+  }
+
+  function hostCancel(id) {
     const requestId = Number(id);
     if (!Number.isSafeInteger(requestId)) return;
     pending.delete(requestId);
-  };
-  const hostSend = (name, payloadJson) => {
-    if (String(name) === "inited") initJson = String(payloadJson || "{}");
-  };
-  const hostLog = (text) => logToStderr(String(text));
-  const hostSetTimer = (callback, delay, repeat) => scheduleTimer(callback, delay, Boolean(repeat));
-  const hostClearTimer = (id) => clearTimer(id);
+  }
 
-  context = vm.createContext({
-    __bridgeRequest: hostRequest,
-    __bridgeCancel: hostCancel,
-    __bridgeRegister: hostRegister,
-    __bridgeSend: hostSend,
-    __bridgeLog: hostLog,
-    __bridgeSetTimer: hostSetTimer,
-    __bridgeClearTimer: hostClearTimer,
-    __hostMd5: hostMd5,
-    __hostSha256: hostSha256,
-    __hostAesEncrypt: hostAesEncrypt,
-    __hostRsaEncrypt: hostRsaEncrypt,
-    __bridgeScriptText: rawScript,
-  }, {
-    codeGeneration: { strings: false, wasm: false },
-  });
-  vm.runInContext(BOOTSTRAP, context, { timeout: 1000 });
+  function hostSend(name, payloadJson) {
+    if (String(name) === "inited") state.initJson = String(payloadJson || "{}");
+  }
 
-  const script = rawScript;
-  vm.runInContext(script, context, {
-    filename: "lx-source.js",
-    displayErrors: true,
-    timeout: 10000,
-  });
-
-  let init = {};
-  try { init = JSON.parse(initJson || "{}"); } catch (_) {}
-  const handler = handlers.get("request");
-  if (typeof handler !== "function") throw new Error("LX source did not register a request handler");
-
-  const musicInfo = request.musicInfo && typeof request.musicInfo === "object" ? request.musicInfo : {};
-  const actionPayloadJson = JSON.stringify({
-    action: "musicUrl",
-    source: String(request.source || ""),
-    info: { type: String(request.quality || "320k"), musicInfo },
-  });
-  const actionPayload = vm.runInContext("JSON.parse(" + JSON.stringify(actionPayloadJson) + ")", context);
-  const value = await Promise.resolve(handler(actionPayload));
-  let result = null;
-  try {
-    const serialized = JSON.stringify(value);
-    result = serialized ? JSON.parse(serialized) : null;
-  } catch (_) {}
-
-  const RESULT_URL_KEYS = ["url", "musicUrl", "playUrl", "play_url", "hlsPlaylistUrl", "m3u8", "src", "data"];
-  const findUrl = (value, depth = 0) => {
-    if (depth > 5 || value == null) return null;
-    if (typeof value === "string") return /^https?:\/\//i.test(value.trim()) ? value.trim() : null;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = findUrl(item, depth + 1);
-        if (found) return found;
-      }
-      return null;
-    }
-    if (typeof value === "object") {
-      for (const key of RESULT_URL_KEYS) {
-        const found = findUrl(value[key], depth + 1);
-        if (found) return found;
-      }
-    }
-    return null;
-  };
-  const findHeaders = (value, depth = 0) => {
-    if (depth > 4 || value == null || typeof value !== "object") return null;
-    if (Array.isArray(value)) return null;
-    for (const key of ["headers", "header", "extraHeaders"]) {
-      const candidate = value[key];
-      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
-        return candidate;
-      }
-    }
-    for (const key of RESULT_URL_KEYS) {
-      if (key === "url" || key === "src") continue;
-      const found = findHeaders(value[key], depth + 1);
-      if (found) return found;
-    }
-    return null;
-  };
-  const url = findUrl(result);
-  if (!url) {
-    let detail = "";
-    if (result && typeof result === "object") {
-      const message = result.error || result.message || result.msg || "";
-      if (typeof message === "string") detail = message;
-    }
-    const errorText = detail || "LX source returned no playable URL";
-    await writeMessage({
-      type: "result",
-      ok: false,
-      error: errorText,
-      rateLimited: isRateLimitText(errorText),
+  function bootScript(request) {
+    const rawScript = String(request.script || "").replace(/^\uFEFF/, "");
+    state.context = vm.createContext({
+      __bridgeRequest: hostRequest,
+      __bridgeCancel: hostCancel,
+      __bridgeRegister: hostRegister,
+      __bridgeSend: hostSend,
+      __bridgeLog: (text) => logToStderr(String(text)),
+      __bridgeSetTimer: (callback, delay, repeat) => scheduleTimer(callback, delay, Boolean(repeat)),
+      __bridgeClearTimer: (id) => clearTimer(id),
+      __hostMd5: hostMd5,
+      __hostSha256: hostSha256,
+      __hostAesEncrypt: hostAesEncrypt,
+      __hostRsaEncrypt: hostRsaEncrypt,
+      __bridgeScriptText: rawScript,
+    }, {
+      codeGeneration: { strings: false, wasm: false },
     });
-    return;
+    vm.runInContext(BOOTSTRAP, state.context, { timeout: 1000 });
+    vm.runInContext(rawScript, state.context, {
+      filename: "lx-source.js",
+      displayErrors: true,
+      timeout: 10000,
+    });
+    const handler = handlers.get("request");
+    if (typeof handler !== "function") {
+      throw new Error("LX source did not register a request handler");
+    }
+    state.handler = handler;
   }
-  let headers = {};
-  try {
-    const rawHeaders = findHeaders(result);
-    if (rawHeaders) headers = JSON.parse(JSON.stringify(rawHeaders));
-  } catch (_) {
-    headers = {};
+
+  async function handleCall(message) {
+    const callId = Number.isFinite(Number(message.id)) ? Number(message.id) : 0;
+    state.requestCount = 0;
+    const musicInfo = message.musicInfo && typeof message.musicInfo === "object" ? message.musicInfo : {};
+    let response;
+    try {
+      const actionPayloadJson = JSON.stringify({
+        action: "musicUrl",
+        source: String(message.source || ""),
+        info: { type: String(message.quality || "320k"), musicInfo },
+      });
+      const actionPayload = vm.runInContext(
+        "JSON.parse(" + JSON.stringify(actionPayloadJson) + ")",
+        state.context
+      );
+      const value = await Promise.resolve(state.handler(actionPayload));
+      let result = null;
+      try {
+        const serialized = JSON.stringify(value);
+        result = serialized ? JSON.parse(serialized) : null;
+      } catch (_) {}
+      const url = extractUrl(result);
+      if (!url) {
+        const errorText = extractErrorDetail(result) || "LX source returned no playable URL";
+        response = {
+          type: "result",
+          id: callId,
+          ok: false,
+          error: errorText,
+          rateLimited: isRateLimitText(errorText),
+          init: parseInit(state.initJson),
+        };
+      } else {
+        let headers = {};
+        try {
+          const rawHeaders = extractHeaders(result);
+          if (rawHeaders) headers = JSON.parse(JSON.stringify(rawHeaders));
+        } catch (_) {
+          headers = {};
+        }
+        response = {
+          type: "result",
+          id: callId,
+          ok: true,
+          url,
+          headers,
+          init: parseInit(state.initJson),
+        };
+      }
+    } catch (error) {
+      const errorText = firstLineError(error);
+      response = {
+        type: "result",
+        id: callId,
+        ok: false,
+        error: errorText,
+        rateLimited: isRateLimitText(errorText),
+        init: parseInit(state.initJson),
+      };
+    }
+    clearCallState();
+    await writeMessage(response);
   }
-  await writeMessage({ type: "result", ok: true, url, init, headers });
+
+  async function drainCalls() {
+    if (callRunning) return;
+    callRunning = true;
+    try {
+      while (callQueue.length) {
+        const message = callQueue.shift();
+        try {
+          await handleCall(message);
+        } catch (error) {
+          logToStderr("bridge call failed: " + (error && error.message ? error.message : error));
+        }
+      }
+    } finally {
+      callRunning = false;
+    }
+  }
+
+  const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let booted = false;
+
+  lines.on("line", (line) => {
+    if (Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES) {
+      if (!booted) {
+        booted = true;
+        writeMessage({ type: "boot_error", error: "initial request too large" })
+          .catch(() => {})
+          .finally(() => process.exit(0));
+      } else {
+        logToStderr("ignored oversized bridge message");
+      }
+      return;
+    }
+    if (!booted) {
+      booted = true;
+      try {
+        const request = JSON.parse(line);
+        if (!request || typeof request.script !== "string") throw new Error("missing LX script");
+        bootScript(request);
+        writeMessage({ type: "ready", init: parseInit(state.initJson) }).catch((error) => {
+          logToStderr("failed to report LX runtime ready: " + (error && error.message ? error.message : error));
+        });
+      } catch (error) {
+        writeMessage({ type: "boot_error", error: firstLineError(error) })
+          .catch(() => {})
+          .finally(() => process.exit(0));
+      }
+      return;
+    }
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch (error) {
+      logToStderr("invalid bridge message: " + (error && error.message ? error.message : error));
+      return;
+    }
+    if (!message || typeof message !== "object") return;
+    if (message.type === "call") {
+      callQueue.push(message);
+      drainCalls();
+      return;
+    }
+    if (message.type === "shutdown") {
+      clearCallState();
+      process.exit(0);
+    }
+    receiveRpcResponse(message);
+  });
+
+  lines.on("close", () => {
+    clearCallState();
+    process.exit(0);
+  });
 }
 
-main().catch(async (error) => {
+main().catch((error) => {
   const text = firstLineError(error);
-  try {
-    await writeMessage({
-      type: "result",
-      ok: false,
-      error: text,
-      rateLimited: isRateLimitText(text),
-    });
-  } catch (_) {}
-}).finally(() => {
-  for (const id of Array.from(timers.keys())) clearTimer(id);
-  for (const entry of pending.values()) {
-    try { entry.callback("runtime closed", "{}"); } catch (_) {}
-  }
-  pending.clear();
-  process.exit(0);
+  writeMessage({ type: "boot_error", error: text })
+    .catch(() => {})
+    .finally(() => process.exit(0));
 });

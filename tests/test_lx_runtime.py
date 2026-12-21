@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import time
 from pathlib import Path
@@ -89,6 +90,7 @@ lx.send(lx.EVENT_NAMES.inited, {
     )
     assert url == "https://cdn.example.com/track.mp3"
     assert calls == [("https://api.example.com/resolve", "POST")]
+    await runner.close()
 
 
 @pytest.mark.asyncio
@@ -125,6 +127,7 @@ lx.send(lx.EVENT_NAMES.inited, {
     )
     assert url == "https://cdn.example.com/fallback.mp3"
     assert calls == []
+    await runner.close()
 
 
 @pytest.mark.asyncio
@@ -154,6 +157,7 @@ lx.send(lx.EVENT_NAMES.inited, {
         timeout=8,
     )
     assert url == "https://cdn.example.com/fallback.mp3"
+    await runner.close()
 
 
 @pytest.mark.asyncio
@@ -196,6 +200,7 @@ lx.send(lx.EVENT_NAMES.inited, {
         request_handler=request_handler,
         timeout=8,
     ) is None
+    await runner.close()
 
 
 @pytest.mark.asyncio
@@ -347,6 +352,9 @@ async def test_bundled_qixuan_script_runs_with_lx_bridge(tmp_path):
     )
     assert calls > 0
     assert url is None
+    assert player._runtime.cached_worker_count == 1
+    await player.close()
+    assert player._runtime.cached_worker_count == 0
 
 
 @pytest.mark.asyncio
@@ -444,6 +452,7 @@ lx.send(lx.EVENT_NAMES.inited, {
     assert result is not None
     assert result["url"] == "https://cdn.example.com/a.mp3"
     assert result["headers"] == {"Referer": "https://music.example/", "X-Test": "1"}
+    await runner.close()
 
 
 @pytest.mark.asyncio
@@ -478,6 +487,7 @@ lx.send(lx.EVENT_NAMES.inited, {
     )
     assert result is not None
     assert result["url"] == "https://cdn.example.com/live.m3u8"
+    await runner.close()
 
 
 @pytest.mark.asyncio
@@ -532,3 +542,284 @@ lx.send(lx.EVENT_NAMES.inited, {
     )
     assert second is None
     assert calls == ["https://api.example.com/resolve"]
+    await runner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+async def test_runtime_reuses_sandbox_across_calls():
+    """同一脚本只启动一次 Node 进程，脚本上下文在多次解析间保持存活。"""
+    runner = LxRuntimeRunner()
+
+    async def request_handler(url: str, options: dict):
+        raise AssertionError("script should not need network")
+
+    script = r"""
+const lx = globalThis.lx;
+let calls = 0;
+lx.on(lx.EVENT_NAMES.request, async (payload) => {
+  calls += 1;
+  return { url: "https://cdn.example.com/track-" + payload.source + "-" + calls + ".mp3" };
+});
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { wy: { actions: ["musicUrl"], qualitys: ["128k"] } }
+});
+"""
+    try:
+        first = await runner.resolve_ex(
+            script,
+            source="wy",
+            quality="128k",
+            music_info={"id": "1"},
+            request_handler=request_handler,
+            timeout=8,
+        )
+        second = await runner.resolve_ex(
+            script,
+            source="wy",
+            quality="128k",
+            music_info={"id": "2"},
+            request_handler=request_handler,
+            timeout=8,
+        )
+        assert first is not None and first["url"] == "https://cdn.example.com/track-wy-1.mp3"
+        assert second is not None and second["url"] == "https://cdn.example.com/track-wy-2.mp3"
+        assert runner._spawn_count == 1
+        assert runner.cached_worker_count == 1
+    finally:
+        await runner.close()
+    assert runner.cached_worker_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+async def test_runtime_different_scripts_use_separate_sandboxes():
+    runner = LxRuntimeRunner()
+
+    async def request_handler(url: str, options: dict):
+        raise AssertionError("script should not need network")
+
+    template = r"""
+const lx = globalThis.lx;
+lx.on(lx.EVENT_NAMES.request, async () => ({ url: "https://cdn.example.com/%s.mp3" }));
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { wy: { actions: ["musicUrl"], qualitys: ["128k"] } }
+});
+"""
+    try:
+        first = await runner.resolve(
+            template % "one",
+            source="wy",
+            quality="128k",
+            music_info={},
+            request_handler=request_handler,
+            timeout=8,
+        )
+        second = await runner.resolve(
+            template % "two",
+            source="wy",
+            quality="128k",
+            music_info={},
+            request_handler=request_handler,
+            timeout=8,
+        )
+        assert first == "https://cdn.example.com/one.mp3"
+        assert second == "https://cdn.example.com/two.mp3"
+        assert runner._spawn_count == 2
+        assert runner.cached_worker_count == 2
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+async def test_runtime_timeout_rebuilds_sandbox():
+    runner = LxRuntimeRunner()
+
+    async def request_handler(url: str, options: dict):
+        raise AssertionError("script should not need network")
+
+    script = r"""
+const lx = globalThis.lx;
+lx.on(lx.EVENT_NAMES.request, async (payload) => {
+  if (payload.info.musicInfo.hang) await new Promise(() => {});
+  return { url: "https://cdn.example.com/ok.mp3" };
+});
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { wy: { actions: ["musicUrl"], qualitys: ["128k"] } }
+});
+"""
+    try:
+        hung = await runner.resolve(
+            script,
+            source="wy",
+            quality="128k",
+            music_info={"hang": True},
+            request_handler=request_handler,
+            timeout=1.0,
+        )
+        assert hung is None
+        assert runner.cached_worker_count == 0
+        ok = await runner.resolve(
+            script,
+            source="wy",
+            quality="128k",
+            music_info={},
+            request_handler=request_handler,
+            timeout=8,
+        )
+        assert ok == "https://cdn.example.com/ok.mp3"
+        assert runner._spawn_count == 2
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+async def test_runtime_business_error_keeps_worker_alive():
+    runner = LxRuntimeRunner()
+
+    async def request_handler(url: str, options: dict):
+        raise AssertionError("script should not need network")
+
+    script = r"""
+const lx = globalThis.lx;
+lx.on(lx.EVENT_NAMES.request, async (payload) => {
+  if (payload.info.musicInfo.bad) return null;
+  return { url: "https://cdn.example.com/ok.mp3" };
+});
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { wy: { actions: ["musicUrl"], qualitys: ["128k"] } }
+});
+"""
+    try:
+        bad = await runner.resolve(
+            script,
+            source="wy",
+            quality="128k",
+            music_info={"bad": True},
+            request_handler=request_handler,
+            timeout=8,
+        )
+        assert bad is None
+        ok = await runner.resolve(
+            script,
+            source="wy",
+            quality="128k",
+            music_info={},
+            request_handler=request_handler,
+            timeout=8,
+        )
+        assert ok == "https://cdn.example.com/ok.mp3"
+        assert runner._spawn_count == 1
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+async def test_runtime_concurrent_calls_use_isolated_workers():
+    runner = LxRuntimeRunner()
+
+    async def request_handler(url: str, options: dict):
+        raise AssertionError("script should not need network")
+
+    script = r"""
+const lx = globalThis.lx;
+lx.on(lx.EVENT_NAMES.request, (payload) => new Promise((resolve) => {
+  setTimeout(() => {
+    resolve({ url: "https://cdn.example.com/id-" + payload.info.musicInfo.id + ".mp3" });
+  }, 30);
+}));
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { wy: { actions: ["musicUrl"], qualitys: ["128k"] } }
+});
+"""
+    try:
+        first, second = await asyncio.gather(
+            runner.resolve(
+                script,
+                source="wy",
+                quality="128k",
+                music_info={"id": "a"},
+                request_handler=request_handler,
+                timeout=8,
+            ),
+            runner.resolve(
+                script,
+                source="wy",
+                quality="128k",
+                music_info={"id": "b"},
+                request_handler=request_handler,
+                timeout=8,
+            ),
+        )
+        assert first == "https://cdn.example.com/id-a.mp3"
+        assert second == "https://cdn.example.com/id-b.mp3"
+        assert runner._spawn_count == 2
+        # 临时并发沙箱用完即回收，只保留常驻的那个
+        assert runner.cached_worker_count == 1
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+async def test_runtime_idle_reaper_reclaims_worker():
+    runner = LxRuntimeRunner()
+    runner.IDLE_TTL_SECONDS = 0.15
+
+    async def request_handler(url: str, options: dict):
+        raise AssertionError("script should not need network")
+
+    script = r"""
+const lx = globalThis.lx;
+lx.on(lx.EVENT_NAMES.request, async () => ({ url: "https://cdn.example.com/a.mp3" }));
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { wy: { actions: ["musicUrl"], qualitys: ["128k"] } }
+});
+"""
+    try:
+        assert await runner.resolve(
+            script,
+            source="wy",
+            quality="128k",
+            music_info={},
+            request_handler=request_handler,
+            timeout=8,
+        )
+        assert runner.cached_worker_count == 1
+        await asyncio.sleep(0.45)
+        assert runner.cached_worker_count == 0
+    finally:
+        await runner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+async def test_runtime_close_terminates_cached_process():
+    runner = LxRuntimeRunner()
+
+    async def request_handler(url: str, options: dict):
+        raise AssertionError("script should not need network")
+
+    script = r"""
+const lx = globalThis.lx;
+lx.on(lx.EVENT_NAMES.request, async () => ({ url: "https://cdn.example.com/a.mp3" }));
+lx.send(lx.EVENT_NAMES.inited, {
+  sources: { wy: { actions: ["musicUrl"], qualitys: ["128k"] } }
+});
+"""
+    await runner.resolve(
+        script,
+        source="wy",
+        quality="128k",
+        music_info={},
+        request_handler=request_handler,
+        timeout=8,
+    )
+    worker = next(iter(runner._workers.values()))
+    assert worker.process.returncode is None
+    await runner.close()
+    assert runner.cached_worker_count == 0
+    assert worker.process.returncode is not None

@@ -709,9 +709,16 @@ class LxMusic(BaseMusicPlayer):
         return headers
 
     async def close(self) -> None:
-        """Release cached runtime playback headers and base resources."""
+        """Release cached runtime playback headers, sandboxes and base resources."""
         if isinstance(self._runtime_headers, dict):
             self._runtime_headers.clear()
+        runtime = getattr(self, "_runtime", None)
+        closer = getattr(runtime, "close", None)
+        if callable(closer):
+            try:
+                await closer()
+            except Exception as exc:  # noqa: BLE001 - 退出清理失败不影响主流程
+                logger.debug(f"LX 运行时关闭失败：{exc}")
         await super().close()
 
     def _runtime_music_info(

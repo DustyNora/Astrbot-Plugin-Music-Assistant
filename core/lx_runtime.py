@@ -14,6 +14,7 @@ import json
 import os
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
@@ -184,19 +185,344 @@ def _sanitize_headers(value: Any) -> dict[str, str]:
     return result
 
 
+@dataclass(slots=True)
+class _CallOutcome:
+    """一次脚本调用的原始结果与异常标记。"""
+
+    message: dict[str, Any] | None = None
+    broken: bool = False
+    timed_out: bool = False
+    saw_rate_limit: bool = False
+    protocol_error: str = ""
+
+
+class _RuntimeWorker:
+    """常驻 Node 沙箱：脚本只启动一次，之后多条解析共用同一进程。
+
+    一个 worker 同一时间只服务一次解析（由所属 runner 的脚本锁保证），
+    这样 ``lx.request`` 的回调只属于当前调用，不会在两个点歌请求间串线。
+    """
+
+    def __init__(
+        self,
+        runner: "LxRuntimeRunner",
+        script_key: str,
+        process: asyncio.subprocess.Process,
+    ) -> None:
+        self.runner = runner
+        self.script_key = script_key
+        self.process = process
+        self.init: dict[str, Any] = {}
+        self.calls = 0
+        self.busy = False
+        self.broken = False
+        self.closed = False
+        self.last_used = 0.0
+        self.idle_handle: asyncio.TimerHandle | None = None
+        self.write_lock = asyncio.Lock()
+        loop = asyncio.get_running_loop()
+        self.ready_future: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self.result_future: asyncio.Future[dict[str, Any]] | None = None
+        self.read_task: asyncio.Task | None = None
+        self.stderr_task: asyncio.Task | None = None
+        self.request_handler: RequestHandler | None = None
+        self.deadline = 0.0
+        self.request_count = 0
+        self.saw_rate_limit = False
+        self.protocol_error = ""
+        self.rpc_semaphore: asyncio.Semaphore | None = None
+        self.call_tasks: set[asyncio.Task] = set()
+        self.stderr_tail = bytearray()
+
+    # ---------- I/O ----------
+
+    async def _write(self, message: dict[str, Any]) -> None:
+        line = json.dumps(
+            message, ensure_ascii=False, separators=(",", ":"), default=str
+        ).encode("utf-8") + b"\n"
+        if len(line) > self.runner.MAX_RPC_MESSAGE_BYTES:
+            raise ValueError("LX runtime message too large")
+        stdin = self.process.stdin
+        if stdin is None or stdin.is_closing():
+            raise ConnectionError("LX runtime stdin closed")
+        async with self.write_lock:
+            stdin.write(line)
+            await stdin.drain()
+
+    async def _drain_stderr(self) -> None:
+        stderr = self.process.stderr
+        if stderr is None:
+            return
+        try:
+            while True:
+                chunk = await stderr.read(4096)
+                if not chunk:
+                    return
+                self.stderr_tail.extend(chunk)
+                if len(self.stderr_tail) > 8192:
+                    del self.stderr_tail[:-8192]
+        except asyncio.CancelledError:
+            raise
+        except (OSError, ValueError):
+            return
+
+    async def _read_loop(self) -> None:
+        stdout = self.process.stdout
+        if stdout is None:
+            return
+        try:
+            while True:
+                line = await stdout.readline()
+                if not line:
+                    break
+                if len(line) > self.runner.MAX_RPC_MESSAGE_BYTES + 4096:
+                    self.protocol_error = "LX 运行时返回数据超过大小限制"
+                    break
+                try:
+                    message = json.loads(line.decode("utf-8", errors="replace"))
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if not isinstance(message, dict):
+                    continue
+                kind = message.get("type")
+                if kind == "ready":
+                    init = message.get("init")
+                    if not self.ready_future.done():
+                        self.ready_future.set_result(
+                            dict(init) if isinstance(init, dict) else {}
+                        )
+                    continue
+                if kind == "boot_error":
+                    error = str(message.get("error") or "LX runtime boot failed")
+                    if not self.ready_future.done():
+                        self.ready_future.set_exception(ValueError(error))
+                    continue
+                if kind == "request":
+                    task = asyncio.create_task(self._service_request(message))
+                    self.call_tasks.add(task)
+                    task.add_done_callback(self.call_tasks.discard)
+                    continue
+                if kind == "result":
+                    future = self.result_future
+                    if future is not None and not future.done():
+                        future.set_result(message)
+                    continue
+        except asyncio.CancelledError:
+            raise
+        except (OSError, ValueError) as exc:
+            self.protocol_error = f"{type(exc).__name__}: {exc}"
+        finally:
+            self.broken = True
+            if not self.ready_future.done():
+                self.ready_future.set_exception(ConnectionError("LX runtime closed"))
+            future = self.result_future
+            if future is not None and not future.done():
+                future.set_result({"ok": False, "error": "LX runtime closed", "__broken": True})
+
+    async def _service_request(self, message: dict[str, Any]) -> None:
+        request_id = message.get("id")
+        try:
+            url = str(message.get("url") or "")
+            if not is_public_http_url(url):
+                raise ValueError("请求地址无效或指向本机/内网")
+            options = message.get("options")
+            options = options if isinstance(options, dict) else {}
+            self.request_count += 1
+            if self.request_count > self.runner.MAX_RPC_REQUESTS:
+                self.protocol_error = "LX 运行时 HTTP 请求次数超过限制"
+                raise ValueError(self.protocol_error)
+            loop = asyncio.get_running_loop()
+            remaining = self.deadline - loop.time()
+            if remaining <= 0:
+                raise asyncio.TimeoutError
+            handler = self.request_handler
+            if handler is None:
+                raise RuntimeError("LX 运行时没有活动的请求处理器")
+            semaphore = self.rpc_semaphore
+            if semaphore is None:
+                raise RuntimeError("LX 运行时并发控制未就绪")
+            async with semaphore:
+                result = await asyncio.wait_for(
+                    handler(url, options), timeout=min(18.0, remaining)
+                )
+            if isinstance(result, dict):
+                try:
+                    if int(result.get("statusCode") or 0) == 429:
+                        self.saw_rate_limit = True
+                except (TypeError, ValueError):
+                    pass
+            await self._write(
+                {"type": "response", "id": request_id, "response": result}
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - pass request errors to LX callback
+            try:
+                await self._write(
+                    {
+                        "type": "response",
+                        "id": request_id,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            except (BrokenPipeError, ConnectionError, OSError, ValueError):
+                pass
+
+    async def _cancel_call_tasks(self) -> None:
+        tasks = [task for task in self.call_tasks if not task.done()]
+        self.call_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    # ---------- 生命周期 ----------
+
+    async def boot(self, script: str, timeout: float) -> None:
+        """启动脚本并等待其声明 sources；失败抛异常由上层回收进程。"""
+        await self._write({"type": "boot", "script": script})
+        init = await asyncio.wait_for(self.ready_future, timeout=timeout)
+        self.init = dict(init) if isinstance(init, dict) else {}
+
+    async def call(
+        self,
+        *,
+        source: str,
+        quality: str,
+        music_info: dict[str, Any],
+        request_handler: RequestHandler,
+        timeout: float,
+    ) -> _CallOutcome:
+        """在常驻进程里执行一次 musicUrl 解析。"""
+        loop = asyncio.get_running_loop()
+        self.busy = True
+        self.calls += 1
+        self.request_handler = request_handler
+        self.deadline = loop.time() + timeout
+        self.request_count = 0
+        self.saw_rate_limit = False
+        self.protocol_error = ""
+        self.rpc_semaphore = asyncio.Semaphore(self.runner.MAX_RPC_CONCURRENCY)
+        self.result_future = loop.create_future()
+        outcome = _CallOutcome()
+        try:
+            await self._write(
+                {
+                    "type": "call",
+                    "id": 1,
+                    "source": str(source),
+                    "quality": str(quality),
+                    "musicInfo": music_info,
+                }
+            )
+            remaining = max(0.001, self.deadline - loop.time())
+            message = await asyncio.wait_for(
+                asyncio.shield(self.result_future), timeout=remaining
+            )
+            outcome.message = message if isinstance(message, dict) else None
+            outcome.saw_rate_limit = self.saw_rate_limit
+            outcome.protocol_error = self.protocol_error
+            if isinstance(outcome.message, dict) and outcome.message.get("__broken"):
+                outcome.broken = True
+        except asyncio.TimeoutError:
+            outcome.timed_out = True
+            outcome.broken = True
+            logger.debug("LX 运行时解析超时")
+        except asyncio.CancelledError:
+            self.broken = True
+            self.busy = False
+            self.result_future = None
+            await self._cancel_call_tasks()
+            await self.close()
+            raise
+        except (BrokenPipeError, ConnectionError, OSError, ValueError) as exc:
+            outcome.broken = True
+            outcome.protocol_error = f"{type(exc).__name__}: {exc}"
+            logger.debug(f"LX 运行时通信失败：{type(exc).__name__}: {exc}")
+        self.result_future = None
+        self.busy = False
+        await self._cancel_call_tasks()
+        if outcome.broken:
+            self.broken = True
+            await self.close()
+        return outcome
+
+    def kill_sync(self) -> None:
+        """不等待地终止进程，用于事件循环结束前的兜底清理。"""
+        self.broken = True
+        self.closed = True
+        if self.idle_handle is not None:
+            self.idle_handle.cancel()
+            self.idle_handle = None
+        process = self.process
+        if process.returncode is None:
+            try:
+                process.kill()
+            except (ProcessLookupError, OSError):
+                pass
+
+    async def close(self) -> None:
+        """终止进程并等待其退出，避免留下孤儿 Node 进程。"""
+        self.broken = True
+        self.busy = False
+        if self.idle_handle is not None:
+            self.idle_handle.cancel()
+            self.idle_handle = None
+        if self.closed:
+            return
+        self.closed = True
+        process = self.process
+        if process.returncode is None:
+            try:
+                process.kill()
+            except (ProcessLookupError, OSError):
+                pass
+        await self._cancel_call_tasks()
+        tasks = [
+            task
+            for task in (self.read_task, self.stderr_task)
+            if task is not None and not task.done()
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if process.returncode is None:
+            try:
+                await asyncio.wait_for(process.wait(), timeout=1.0)
+            except (asyncio.TimeoutError, ProcessLookupError):
+                pass
+        if self.stderr_tail:
+            text = self.stderr_tail.decode("utf-8", errors="replace").strip()
+            if text:
+                logger.debug(f"LX 运行时日志：{text[-1000:]}")
+            self.stderr_tail.clear()
+
+
 class LxRuntimeRunner:
-    """Invoke one LX source request in a permission-restricted Node process."""
+    """Invoke LX source requests in a permission-restricted Node sandbox.
+
+    每个脚本只启动一次 Node 进程并保留其 VM 上下文，后续同脚本的解析
+    直接复用（参考常驻沙箱模型）；闲置超时或累计调用达上限后自动回收。
+    同一脚本的并发解析超出常驻 worker 时使用一次性临时进程，互不阻塞。
+    """
 
     DEFAULT_TIMEOUT = 35.0
     MAX_SCRIPT_BYTES = 2 * 1024 * 1024
     MAX_RPC_REQUESTS = 96
     MAX_RPC_MESSAGE_BYTES = 2 * 1024 * 1024
     MAX_RPC_CONCURRENCY = 8
+    IDLE_TTL_SECONDS = 600.0
+    MAX_CALLS_PER_WORKER = 200
+    BOOT_TIMEOUT = 8.0
 
     def __init__(self, bridge_path: Path | None = None) -> None:
         self.bridge_path = bridge_path or Path(__file__).with_name("lx_runtime_bridge.js")
         self._warned_unavailable = False
         self._rate_limited_until: dict[str, float] = {}
+        self._workers: dict[str, _RuntimeWorker] = {}
+        self._key_locks: dict[str, asyncio.Lock] = {}
+        self._spawn_count = 0
 
     @property
     def node_path(self) -> str | None:
@@ -209,6 +535,11 @@ class LxRuntimeRunner:
     def available(self) -> bool:
         """Whether the host has Node.js and the bridge file is present."""
         return bool(self.node_path and self.bridge_path.is_file())
+
+    @property
+    def cached_worker_count(self) -> int:
+        """当前常驻缓存的沙箱数量（测试与诊断用）。"""
+        return len(self._workers)
 
     async def resolve(
         self,
@@ -284,23 +615,112 @@ class LxRuntimeRunner:
                 ensure_ascii=False,
                 separators=(",", ":"),
                 default=str,
-            ).encode("utf-8") + b"\n"
+            ).encode("utf-8")
         except (TypeError, ValueError):
             logger.warning("LX 运行时请求参数无法序列化")
             return None
         if len(payload) > self.MAX_RPC_MESSAGE_BYTES:
             logger.warning("LX 运行时请求参数超过大小限制")
             return None
+        del payload  # 协议按字段分条发送，不再整包写入
 
+        timeout_s = float(timeout or self.DEFAULT_TIMEOUT)
+        loop = asyncio.get_running_loop()
+        lock = self._key_locks.get(script_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._key_locks[script_key] = lock
+
+        if lock.locked():
+            # 同一脚本已有解析在跑：用临时沙箱并发处理，结束即回收。
+            worker = await self._spawn_worker(script_key, script, min(timeout_s, self.BOOT_TIMEOUT))
+            if worker is None:
+                return None
+            try:
+                outcome = await worker.call(
+                    source=source,
+                    quality=quality,
+                    music_info=music_info,
+                    request_handler=request_handler,
+                    timeout=timeout_s,
+                )
+                return self._finalize_result(script_key, worker, outcome, source, quality)
+            finally:
+                await worker.close()
+
+        await lock.acquire()
+        worker: _RuntimeWorker | None = None
+        try:
+            worker = self._workers.get(script_key)
+            now_mono = loop.time()
+            if worker is not None and (
+                worker.broken
+                or worker.closed
+                or worker.calls >= self.MAX_CALLS_PER_WORKER
+                or now_mono - worker.last_used > self.IDLE_TTL_SECONDS
+            ):
+                self._workers.pop(script_key, None)
+                await worker.close()
+                worker = None
+            if worker is None:
+                worker = await self._spawn_worker(
+                    script_key, script, min(timeout_s, self.BOOT_TIMEOUT)
+                )
+                if worker is None:
+                    return None
+                self._workers[script_key] = worker
+            if worker.idle_handle is not None:
+                worker.idle_handle.cancel()
+                worker.idle_handle = None
+            try:
+                outcome = await worker.call(
+                    source=source,
+                    quality=quality,
+                    music_info=music_info,
+                    request_handler=request_handler,
+                    timeout=timeout_s,
+                )
+            except asyncio.CancelledError:
+                self._workers.pop(script_key, None)
+                await worker.close()
+                raise
+            except Exception as exc:  # noqa: BLE001 - 异常沙箱直接丢弃重建
+                logger.debug(f"LX 运行时调用异常：{type(exc).__name__}: {exc}")
+                self._workers.pop(script_key, None)
+                await worker.close()
+                return None
+            result = self._finalize_result(script_key, worker, outcome, source, quality)
+            if (
+                outcome.broken
+                or worker.broken
+                or worker.closed
+                or worker.calls >= self.MAX_CALLS_PER_WORKER
+            ):
+                self._workers.pop(script_key, None)
+                await worker.close()
+            else:
+                worker.last_used = loop.time()
+                self._arm_idle_reaper(script_key, worker)
+            return result
+        finally:
+            lock.release()
+
+    # ---------- worker 管理 ----------
+
+    async def _spawn_worker(
+        self, script_key: str, script: str, timeout: float
+    ) -> _RuntimeWorker | None:
+        if not self.available:
+            return None
+        node_path = self.node_path
+        if not node_path:
+            return None
         env = {
             key: value
             for key, value in os.environ.items()
             if key.upper() in {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"}
         }
         bridge = str(self.bridge_path.resolve())
-        node_path = self.node_path
-        if not node_path:
-            return None
         try:
             process = await asyncio.create_subprocess_exec(
                 node_path,
@@ -319,174 +739,116 @@ class LxRuntimeRunner:
                 f"LX 运行时启动失败（需要支持 Node 权限模式的版本）：{type(exc).__name__}: {exc}"
             )
             return None
-
-        assert process.stdin is not None
-        assert process.stdout is not None
-        assert process.stderr is not None
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + float(timeout or self.DEFAULT_TIMEOUT)
-        request_count = 0
-        write_lock = asyncio.Lock()
-        rpc_semaphore = asyncio.Semaphore(self.MAX_RPC_CONCURRENCY)
-        rpc_tasks: set[asyncio.Task] = set()
-        stderr_tail = bytearray()
-        saw_rate_limit = False
-
-        async def drain_stderr() -> None:
-            while True:
-                chunk = await process.stderr.read(4096)
-                if not chunk:
-                    return
-                stderr_tail.extend(chunk)
-                if len(stderr_tail) > 8192:
-                    del stderr_tail[:-8192]
-
-        stderr_task = asyncio.create_task(drain_stderr())
-
-        async def send_rpc_reply(message: dict[str, Any]) -> None:
-            line = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode(
-                "utf-8"
-            ) + b"\n"
-            if len(line) > self.MAX_RPC_MESSAGE_BYTES:
-                line = json.dumps(
-                    {"id": message.get("id"), "error": "RPC response too large"},
-                    separators=(",", ":"),
-                ).encode("utf-8") + b"\n"
-            async with write_lock:
-                process.stdin.write(line)
-                await process.stdin.drain()
-
-        async def service_request(message: dict[str, Any]) -> None:
-            nonlocal saw_rate_limit
-            request_id = message.get("id")
-            try:
-                url = str(message.get("url") or "")
-                if not is_public_http_url(url):
-                    raise ValueError("请求地址无效或指向本机/内网")
-                options = message.get("options")
-                options = options if isinstance(options, dict) else {}
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise asyncio.TimeoutError
-                async with rpc_semaphore:
-                    result = await asyncio.wait_for(
-                        request_handler(url, options), timeout=min(18.0, remaining)
-                    )
-                if isinstance(result, dict):
-                    try:
-                        if int(result.get("statusCode") or 0) == 429:
-                            saw_rate_limit = True
-                    except (TypeError, ValueError):
-                        pass
-                await send_rpc_reply({"id": request_id, "response": result})
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - pass request errors to LX callback
-                try:
-                    await send_rpc_reply(
-                        {"id": request_id, "error": f"{type(exc).__name__}: {exc}"}
-                    )
-                except (BrokenPipeError, ConnectionError, OSError):
-                    pass
-
-        result_payload: dict[str, Any] | None = None
+        self._spawn_count += 1
+        worker = _RuntimeWorker(self, script_key, process)
+        worker.read_task = asyncio.create_task(worker._read_loop())
+        worker.stderr_task = asyncio.create_task(worker._drain_stderr())
         try:
-            process.stdin.write(payload)
-            await process.stdin.drain()
-            while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise asyncio.TimeoutError
-                line = await asyncio.wait_for(process.stdout.readline(), timeout=remaining)
-                if not line:
-                    break
-                if len(line) > self.MAX_RPC_MESSAGE_BYTES:
-                    raise ValueError("LX 运行时返回数据超过大小限制")
-                try:
-                    message = json.loads(line.decode("utf-8", errors="replace"))
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(message, dict):
-                    continue
-                if message.get("type") == "request":
-                    request_count += 1
-                    if request_count > self.MAX_RPC_REQUESTS:
-                        raise ValueError("LX 运行时 HTTP 请求次数超过限制")
-                    task = asyncio.create_task(service_request(message))
-                    rpc_tasks.add(task)
-                    task.add_done_callback(rpc_tasks.discard)
-                    continue
-                if message.get("type") == "result":
-                    error_text = str(message.get("error") or "")
-                    rate_limited = (
-                        bool(message.get("rateLimited"))
-                        or saw_rate_limit
-                        or is_rate_limit_error(error_text)
-                    )
-                    if message.get("ok"):
-                        url = _extract_url(message.get("url"))
-                        init = message.get("init")
-                        if (
-                            url
-                            and len(url) <= 2048
-                            and is_public_http_url(url)
-                            and _source_supports(init, str(source), str(quality))
-                        ):
-                            result_payload = {
-                                "url": url,
-                                "headers": _sanitize_headers(message.get("headers")),
-                            }
-                        elif url and not _source_supports(
-                            init, str(source), str(quality)
-                        ):
-                            logger.debug(
-                                f"LX 运行时脚本未声明 {source}/{quality}，拒绝采用返回结果"
-                            )
-                    elif error_text:
-                        logger.debug(f"LX 运行时解析未成功：{error_text}")
-                    if result_payload is None and rate_limited:
-                        retry_seconds = _extract_retry_after(error_text)
-                        self._rate_limited_until[script_key] = (
-                            time.monotonic() + retry_seconds
-                        )
-                        if len(self._rate_limited_until) > 64:
-                            cutoff = time.monotonic()
-                            self._rate_limited_until = {
-                                key: until
-                                for key, until in self._rate_limited_until.items()
-                                if until > cutoff
-                            }
-                        logger.info(
-                            f"LX 运行时音源触发限流，冷却约 {int(retry_seconds)} 秒"
-                        )
-                    break
-        except asyncio.TimeoutError:
-            logger.debug("LX 运行时解析超时")
+            await worker.boot(script, timeout)
         except asyncio.CancelledError:
+            await worker.close()
             raise
-        except (BrokenPipeError, ConnectionError, OSError, ValueError) as exc:
-            logger.debug(f"LX 运行时通信失败：{type(exc).__name__}: {exc}")
-        finally:
-            for task in tuple(rpc_tasks):
-                task.cancel()
-            if rpc_tasks:
-                await asyncio.gather(*rpc_tasks, return_exceptions=True)
-            if process.returncode is None:
-                process.kill()
+        except Exception as exc:  # noqa: BLE001 - 脚本启动失败按不可用处理
+            logger.warning(
+                f"LX 运行时脚本启动失败：{type(exc).__name__}: {exc}"
+            )
+            await worker.close()
+            return None
+        return worker
+
+    def _arm_idle_reaper(self, script_key: str, worker: _RuntimeWorker) -> None:
+        loop = asyncio.get_running_loop()
+
+        def _reap() -> None:
+            worker.idle_handle = None
+            if self._workers.get(script_key) is not worker or worker.busy:
+                return
+            if loop.time() - worker.last_used < self.IDLE_TTL_SECONDS:
+                return
+            self._workers.pop(script_key, None)
+            worker.kill_sync()
+
+        worker.idle_handle = loop.call_later(self.IDLE_TTL_SECONDS, _reap)
+
+    def _finalize_result(
+        self,
+        script_key: str,
+        worker: _RuntimeWorker,
+        outcome: _CallOutcome,
+        source: str,
+        quality: str,
+    ) -> dict[str, Any] | None:
+        if outcome.broken:
+            if outcome.protocol_error:
+                logger.debug(f"LX 运行时解析失败：{outcome.protocol_error}")
+            return None
+        message = outcome.message
+        error_text = ""
+        rate_limited = outcome.saw_rate_limit
+        payload: dict[str, Any] | None = None
+        if message is not None:
+            error_text = str(message.get("error") or "")
+            rate_limited = (
+                rate_limited
+                or bool(message.get("rateLimited"))
+                or is_rate_limit_error(error_text)
+            )
+            init = message.get("init")
+            if isinstance(init, dict) and init:
+                worker.init = init
+            if message.get("ok"):
+                url = _extract_url(message.get("url"))
+                if (
+                    url
+                    and len(url) <= 2048
+                    and is_public_http_url(url)
+                    and _source_supports(worker.init, str(source), str(quality))
+                ):
+                    payload = {
+                        "url": url,
+                        "headers": _sanitize_headers(message.get("headers")),
+                    }
+                elif url and not _source_supports(
+                    worker.init, str(source), str(quality)
+                ):
+                    logger.debug(
+                        f"LX 运行时脚本未声明 {source}/{quality}，拒绝采用返回结果"
+                    )
+            elif error_text:
+                logger.debug(f"LX 运行时解析未成功：{error_text}")
+        if outcome.protocol_error and payload is not None:
+            payload = None
+        if payload is None and rate_limited:
+            retry_seconds = _extract_retry_after(error_text)
+            self._rate_limited_until[script_key] = time.monotonic() + retry_seconds
+            if len(self._rate_limited_until) > 64:
+                cutoff = time.monotonic()
+                self._rate_limited_until = {
+                    key: until
+                    for key, until in self._rate_limited_until.items()
+                    if until > cutoff
+                }
+            logger.info(
+                f"LX 运行时音源触发限流，冷却约 {int(retry_seconds)} 秒"
+            )
+        return payload
+
+    async def close(self) -> None:
+        """Close all cached runtime sandboxes."""
+        workers = list(self._workers.values())
+        self._workers.clear()
+        for worker in workers:
             try:
-                await asyncio.wait_for(process.wait(), timeout=2.0)
-            except (asyncio.TimeoutError, ProcessLookupError):
+                await worker.close()
+            except Exception as exc:  # noqa: BLE001 - 清理失败不影响退出
+                logger.debug(f"LX 运行时关闭失败：{exc}")
+
+    def __del__(self) -> None:  # pragma: no cover - 解释器退出兜底
+        for worker in list(getattr(self, "_workers", {}).values()):
+            try:
+                worker.kill_sync()
+            except Exception:
                 pass
-            try:
-                await asyncio.wait_for(stderr_task, timeout=1.0)
-            except asyncio.TimeoutError:
-                stderr_task.cancel()
-                await asyncio.gather(stderr_task, return_exceptions=True)
-            if stderr_tail:
-                text = stderr_tail.decode("utf-8", errors="replace").strip()
-                if text:
-                    logger.debug(f"LX 运行时日志：{text[-1000:]}")
-        return result_payload
 
 
 __all__ = ["LxRuntimeRunner", "is_public_http_url", "is_rate_limit_error"]
